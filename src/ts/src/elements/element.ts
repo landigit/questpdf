@@ -1,5 +1,9 @@
 import type { ColorInput } from '../core/color.js';
-import { ContentDirection } from '../core/metadata.js';
+import {
+    type BoxShadowStyle,
+    ContentDirection,
+    TextInjectedElementAlignment,
+} from '../core/metadata.js';
 import type { IPageContext } from '../core/pageContext.js';
 import { Size } from '../core/size.js';
 import { SpacePlan, SpacePlanType } from '../core/spacePlan.js';
@@ -9,6 +13,8 @@ import type { IDrawingCanvas } from '../drawing/canvas.js';
 
 export interface IStateful {
     resetState(hardReset?: boolean): void;
+    getState?(): unknown;
+    setState?(state: unknown): void;
 }
 
 export interface IPageContextAware {
@@ -25,6 +31,31 @@ export interface ITextStyleAware {
 
 export interface IComponent {
     compose(container: IContainer): void;
+}
+
+export interface DynamicContext {
+    pageNumber: number;
+    totalPages: number;
+    availableSize: Size;
+    contentDirection: ContentDirection;
+    textStyle: TextStyle;
+    createElement(handler: (container: IContainer) => void): Element;
+}
+
+export interface DynamicComponentComposeResult {
+    content: Element;
+    hasMoreContent: boolean;
+}
+
+export interface IDynamicComponent<TState = unknown> {
+    state: TState;
+    compose(context: DynamicContext): DynamicComponentComposeResult;
+}
+
+export interface DynamicImageContext {
+    availableSize: Size;
+    pageNumber: number;
+    totalPages: number;
 }
 
 export function isStateful(obj: unknown): obj is IStateful {
@@ -113,10 +144,17 @@ export interface ITextSpanDescriptor {
     fontSize(value: number): this;
     lineHeight(factor: number): this;
     letterSpacing(value: number): this;
+    wordSpacing(value: number): this;
     italic(value?: boolean): this;
     breakAnywhere(value?: boolean): this;
     underline(value?: boolean): this;
     strikethrough(value?: boolean): this;
+    overline(value?: boolean): this;
+    decorationSolid(): this;
+    decorationDouble(): this;
+    decorationDotted(): this;
+    decorationDashed(): this;
+    decorationWavy(): this;
     decorationColor(color: ColorInput): this;
     decorationThickness(factor: number): this;
     bold(): this;
@@ -165,6 +203,7 @@ export interface ITextDescriptor {
     line(text?: string | number | null): ITextSpanDescriptor;
     emptyLine(): ITextSpanDescriptor;
     hyperlink(text: string, url: string): ITextSpanDescriptor;
+    element(handler: (container: IContainer) => void, alignment?: TextInjectedElementAlignment): void;
     currentPageNumber(): ITextPageNumberDescriptor;
     totalPages(): ITextPageNumberDescriptor;
     beginPageNumberOfSection(sectionName: string): ITextPageNumberDescriptor;
@@ -179,9 +218,17 @@ export interface IImageDescriptor {
     fitUnproportionally(): this;
 }
 
+export interface ISvgDescriptor {
+    fitWidth(): this;
+    fitHeight(): this;
+    fitArea(): this;
+    fitUnproportionally(): this;
+}
+
 export interface ILineDescriptor {
     lineColor(color: ColorInput): this;
     lineDashPattern(pattern: number[]): this;
+    lineLinearGradient(colors: ColorInput[]): this;
 }
 
 export interface IColumnDescriptor {
@@ -224,6 +271,40 @@ export interface ILayersDescriptor {
     primaryLayer(): IContainer;
 }
 
+export interface IInlinedDescriptor {
+    spacing(value: number, unit?: Unit): void;
+    horizontalSpacing(value: number, unit?: Unit): void;
+    verticalSpacing(value: number, unit?: Unit): void;
+    alignLeft(): void;
+    alignCenter(): void;
+    alignRight(): void;
+    alignJustify(): void;
+    alignSpaceAround(): void;
+    baselineTop(): void;
+    baselineMiddle(): void;
+    baselineBottom(): void;
+    item(): IContainer;
+}
+
+export interface IMultiColumnDescriptor {
+    columns(value?: number): void;
+    spacing(value: number, unit?: Unit): void;
+    balanceHeight(value?: boolean): void;
+    spacer(): IContainer;
+    content(): IContainer;
+}
+
+export interface IGridDescriptor {
+    columns(value?: number): void;
+    spacing(value: number, unit?: Unit): void;
+    horizontalSpacing(value: number, unit?: Unit): void;
+    verticalSpacing(value: number, unit?: Unit): void;
+    alignLeft(): void;
+    alignCenter(): void;
+    alignRight(): void;
+    item(columns?: number): IContainer;
+}
+
 export interface IContainer {
     // Structural
     element(child: Element): Element;
@@ -241,8 +322,9 @@ export interface IContainer {
     paddingLeft(value: number, unit?: Unit): IContainer;
     paddingRight(value: number, unit?: Unit): IContainer;
 
-    // Borders, Background, Corner Radius
+    // Borders, Background, Corner Radius, Gradients, Shadows
     background(color: ColorInput): IContainer;
+    backgroundLinearGradient(angle: number, colors: ColorInput[]): IContainer;
     border(value: number, unit?: Unit): IContainer;
     border(all: number, color: ColorInput): IContainer;
     borderVertical(value: number, unit?: Unit): IContainer;
@@ -252,6 +334,7 @@ export interface IContainer {
     borderLeft(value: number, unit?: Unit): IContainer;
     borderRight(value: number, unit?: Unit): IContainer;
     borderColor(color: ColorInput): IContainer;
+    borderLinearGradient(angle: number, colors: ColorInput[]): IContainer;
     borderAlignmentInside(): IContainer;
     borderAlignmentMiddle(): IContainer;
     borderAlignmentOutside(): IContainer;
@@ -260,8 +343,9 @@ export interface IContainer {
     cornerRadiusTopRight(value: number, unit?: Unit): IContainer;
     cornerRadiusBottomLeft(value: number, unit?: Unit): IContainer;
     cornerRadiusBottomRight(value: number, unit?: Unit): IContainer;
+    shadow(style: BoxShadowStyle): IContainer;
 
-    // Constraints & Sizing
+    // Constraints & Sizing & Transforms
     width(value: number, unit?: Unit): IContainer;
     minWidth(value: number, unit?: Unit): IContainer;
     maxWidth(value: number, unit?: Unit): IContainer;
@@ -272,7 +356,24 @@ export interface IContainer {
     extendHorizontal(): IContainer;
     extendVertical(): IContainer;
     shrink(): IContainer;
+    unconstrained(): IContainer;
     aspectRatio(ratio: number): IContainer;
+    scale(factor: number): IContainer;
+    scaleHorizontal(factor: number): IContainer;
+    scaleVertical(factor: number): IContainer;
+    scaleToFit(): IContainer;
+    flipHorizontal(): IContainer;
+    flipVertical(): IContainer;
+    flipOver(): IContainer;
+    rotate(angle: number): IContainer;
+    rotateLayoutClockwise(): IContainer;
+    rotateLayoutCounterclockwise(): IContainer;
+    rotateRight(): IContainer;
+    rotateLeft(): IContainer;
+    translate(x: number, y: number, unit?: Unit): IContainer;
+    translateX(value: number, unit?: Unit): IContainer;
+    translateY(value: number, unit?: Unit): IContainer;
+    zIndex(depth: number): IContainer;
 
     // Alignment
     alignLeft(): IContainer;
@@ -282,24 +383,37 @@ export interface IContainer {
     alignMiddle(): IContainer;
     alignBottom(): IContainer;
 
-    // Text Style & Paging Controls
+    // Text Style & Flow Controls
     defaultTextStyle(styleOrUpdater: TextStyle | ((style: TextStyle) => TextStyle)): IContainer;
     showOnce(): IContainer;
+    showOnlyFirstOccurrence(): IContainer;
     skipOnce(): IContainer;
+    skipFirstOccurrence(): IContainer;
     showEntire(): IContainer;
     showIf(conditionOrPredicate: boolean | ((context: ShowIfContext) => boolean)): IContainer;
     ensureSpace(minHeight?: number, unit?: Unit): IContainer;
+    preventPageBreak(): IContainer;
+    keepTogether(): IContainer;
+    stopPaging(): IContainer;
     repeat(): IContainer;
     pageBreak(): void;
     hyperlink(url: string): IContainer;
     section(name: string): IContainer;
+    sectionLink(sectionName: string): IContainer;
     contentFromLeftToRight(): IContainer;
     contentFromRightToLeft(): IContainer;
+    lazy(handler: (container: IContainer) => void): void;
+    dynamic<TState = unknown>(component: IDynamicComponent<TState>): void;
+    debugArea(text?: string, color?: ColorInput): IContainer;
 
     // Leaf & Composite Content
     text(text: string | number | null | undefined): ITextBlockDescriptor;
     text(handler: (descriptor: ITextDescriptor) => void): void;
     image(source: Buffer | string): IImageDescriptor;
+    image(source: (context: DynamicImageContext) => Buffer | string): void;
+    svg(svgContentOrPath: string): ISvgDescriptor;
+    svg(source: (context: DynamicImageContext) => string): void;
+    svgPath(pathData: string, fillColor?: ColorInput): void;
     lineHorizontal(thickness: number, unit?: Unit): ILineDescriptor;
     lineVertical(thickness: number, unit?: Unit): ILineDescriptor;
     placeholder(text?: string): void;
@@ -309,6 +423,9 @@ export interface IContainer {
     table(handler: (table: ITableDescriptor) => void): void;
     decoration(handler: (decoration: IDecorationDescriptor) => void): void;
     layers(handler: (layers: ILayersDescriptor) => void): void;
+    inlined(handler: (inlined: IInlinedDescriptor) => void): void;
+    multiColumn(handler: (multiColumn: IMultiColumnDescriptor) => void): void;
+    grid(handler: (grid: IGridDescriptor) => void): void;
 }
 
 export interface ITableCellContainer extends IContainer {
@@ -335,6 +452,7 @@ export interface IRowItemElement extends BaseContainer, IContainer {
 
 export interface ILayerElement extends BaseContainer, IContainer {
     isPrimary: boolean;
+    zIndexDepth: number;
 }
 
 export interface ITableCellElement extends BaseContainer, ITableCellContainer {
@@ -342,7 +460,7 @@ export interface ITableCellElement extends BaseContainer, ITableCellContainer {
     rowSpanCount: number;
     columnIndex: number;
     columnSpanCount: number;
-    zIndex: number;
+    zIndexValue: number;
     isFullyRendered: boolean;
 }
 
@@ -396,6 +514,22 @@ export function resetAllStates(root: Element, hardReset: boolean): void {
             el.resetState(hardReset);
         }
     });
+}
+
+export function captureStates(root: Element): Map<IStateful, unknown> {
+    const snapshot = new Map<IStateful, unknown>();
+    visitChildren(root, (el) => {
+        if (isStateful(el) && el.getState) {
+            snapshot.set(el, el.getState());
+        }
+    });
+    return snapshot;
+}
+
+export function restoreStates(snapshot: Map<IStateful, unknown>): void {
+    for (const [el, state] of snapshot) {
+        el.setState?.(state);
+    }
 }
 
 export function applyInheritedTextStyle(root: Element, parentStyle: TextStyle): void {

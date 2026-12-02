@@ -69,21 +69,60 @@ export class DocumentGenerator {
     static renderToStream(document: IDocument, outputStream: NodeJS.WritableStream): void {
         const metadata = document.getMetadata();
         const settings = { ...DEFAULT_DOCUMENT_SETTINGS, ...document.getSettings() };
+        const content = this.composeContent(
+            document,
+            settings.contentDirection ?? ContentDirection.LeftToRight,
+        );
+        this.renderContentsToStream([content], metadata, settings, outputStream);
+    }
 
+    static renderMergedToStream(
+        documents: readonly IDocument[],
+        metadata: DocumentMetadata,
+        settings: DocumentSettings,
+        outputStream: NodeJS.WritableStream,
+    ): void {
+        if (documents.length === 0) {
+            throw new DocumentLayoutError('Document.merge requires at least one document.');
+        }
+        const mergedSettings = { ...DEFAULT_DOCUMENT_SETTINGS, ...settings };
+        const contents = documents.map((doc) => {
+            const docSettings = { ...mergedSettings, ...doc.getSettings() };
+            return this.composeContent(
+                doc,
+                docSettings.contentDirection ?? ContentDirection.LeftToRight,
+            );
+        });
+        this.renderContentsToStream(contents, metadata, mergedSettings, outputStream);
+    }
+
+    private static composeContent(
+        document: IDocument,
+        direction: ContentDirection,
+    ): Container {
         const container = new DocumentContainer();
         document.compose(container);
         const content = container.compose();
-
         applyInheritedTextStyle(content, TextStyle.Default);
-        applyContentDirection(content, settings.contentDirection ?? ContentDirection.LeftToRight);
+        applyContentDirection(content, direction);
+        return content;
+    }
 
+    private static renderContentsToStream(
+        contents: readonly Container[],
+        metadata: DocumentMetadata,
+        settings: DocumentSettings,
+        outputStream: NodeJS.WritableStream,
+    ): void {
         const pageContext = new PageContext();
 
         // Pass 1: measure & paginate to discover total pages and section page numbers.
         const measureCanvas = new MeasureDocumentCanvas();
         measureCanvas.beginDocument();
         try {
-            this.renderPass(pageContext, measureCanvas, content);
+            for (const content of contents) {
+                this.renderPass(pageContext, measureCanvas, content);
+            }
         } finally {
             measureCanvas.endDocument();
         }
@@ -94,7 +133,9 @@ export class DocumentGenerator {
         const pdfCanvas = new PdfDocumentCanvas(outputStream, metadata, settings);
         pdfCanvas.beginDocument();
         try {
-            this.renderPass(pageContext, pdfCanvas, content);
+            for (const content of contents) {
+                this.renderPass(pageContext, pdfCanvas, content);
+            }
         } finally {
             pdfCanvas.endDocument();
         }

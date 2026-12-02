@@ -25,11 +25,14 @@
     "example:invoice": "node -e \"require('fs').rmSync('dist-test', { recursive: true, force: true })\" && tsc -p tsconfig.json && node dist-test/examples/invoice.js"
   },
   "dependencies": {
-    "pdfkit": "^0.16.0"
+    "@cantoo/pdf-lib": "^2.11.1",
+    "pdfkit": "^0.16.0",
+    "svg-to-pdfkit": "^0.1.8"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/pdfkit": "^0.13.8",
+    "@types/svg-to-pdfkit": "^0.1.5",
     "typescript": "^5.7.0"
   },
   "engines": {

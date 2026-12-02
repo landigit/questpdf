@@ -1,12 +1,145 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import type { DocumentMetadata, DocumentSettings } from '../core/metadata.js';
+import { PDFDocument } from '@cantoo/pdf-lib';
+import { DocumentLayoutError } from '../core/errors.js';
+import {
+    type DocumentMetadata,
+    type DocumentSettings,
+    PDFA_Conformance,
+} from '../core/metadata.js';
 import {
     DocumentGenerator,
     type IDocument,
     type IDocumentContainer,
 } from '../drawing/generator.js';
+import { DocumentOperation } from './documentOperation.js';
+
+function streamToBuffer(render: (stream: NodeJS.WritableStream) => void): Promise<Buffer> {
+    return new Promise<Buffer>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        const stream = new PassThrough();
+
+        stream.on('data', (chunk: Buffer) => {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+        stream.on('end', () => resolve(Buffer.concat(chunks)));
+        stream.on('error', reject);
+
+        try {
+            render(stream);
+        } catch (error) {
+            reject(error);
+        }
+    });
+}
+
+async function applyPostProcessing(buffer: Buffer, settings: DocumentSettings): Promise<Buffer> {
+    if (settings.pdfaConformance && settings.pdfaConformance !== PDFA_Conformance.None) {
+        return DocumentOperation.loadBuffer(buffer)
+            .convertToPdfA(settings.pdfaConformance)
+            .toBuffer();
+    }
+    return buffer;
+}
+
+function writeBufferToFile(filePath: string, buffer: Buffer): void {
+    const dir = path.dirname(filePath);
+    if (dir && !fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(filePath, buffer);
+}
+
+/**
+ * Result of `Document.merge(...)`, supporting continuous or per-document page numbering.
+ */
+export class MergedDocument {
+    private numberingMode: 'continuous' | 'original' = 'continuous';
+    private metadata: DocumentMetadata = {};
+    private settings: DocumentSettings = {};
+
+    constructor(private readonly documents: readonly IDocument[]) {
+        if (documents.length === 0) {
+            throw new DocumentLayoutError('Document.merge requires at least one document.');
+        }
+    }
+
+    useContinuousPageNumbers(): this {
+        this.numberingMode = 'continuous';
+        return this;
+    }
+
+    useOriginalPageNumbers(): this {
+        this.numberingMode = 'original';
+        return this;
+    }
+
+    withMetadata(metadata: DocumentMetadata): this {
+        this.metadata = { ...this.metadata, ...metadata };
+        return this;
+    }
+
+    withSettings(settings: DocumentSettings): this {
+        this.settings = { ...this.settings, ...settings };
+        return this;
+    }
+
+    generatePdf(): Promise<Buffer>;
+    generatePdf(filePath: string): Promise<void>;
+    generatePdf(filePath?: string): Promise<Buffer | void> {
+        if (filePath !== undefined) {
+            return this.generatePdfToFile(filePath);
+        }
+        return this.generatePdfBuffer();
+    }
+
+    async generatePdfBuffer(): Promise<Buffer> {
+        if (this.numberingMode === 'continuous') {
+            const raw = await streamToBuffer((stream) =>
+                DocumentGenerator.renderMergedToStream(
+                    this.documents,
+                    this.metadata,
+                    this.settings,
+                    stream,
+                ),
+            );
+            return applyPostProcessing(raw, this.settings);
+        }
+
+        const outDoc = await PDFDocument.create();
+        for (const doc of this.documents) {
+            const subBuf = await Document.from(doc).generatePdfBuffer();
+            const subPdf = await PDFDocument.load(subBuf);
+            const copied = await outDoc.copyPages(subPdf, subPdf.getPageIndices());
+            for (const p of copied) {
+                outDoc.addPage(p);
+            }
+        }
+        if (this.metadata.title) outDoc.setTitle(this.metadata.title);
+        if (this.metadata.author) outDoc.setAuthor(this.metadata.author);
+        if (this.metadata.subject) outDoc.setSubject(this.metadata.subject);
+        if (this.metadata.keywords) outDoc.setKeywords([this.metadata.keywords]);
+        if (this.metadata.creator) outDoc.setCreator(this.metadata.creator);
+        if (this.metadata.producer) outDoc.setProducer(this.metadata.producer);
+
+        const saved = Buffer.from(await outDoc.save());
+        return applyPostProcessing(saved, this.settings);
+    }
+
+    async generatePdfToFile(filePath: string): Promise<void> {
+        const buffer = await this.generatePdfBuffer();
+        writeBufferToFile(filePath, buffer);
+    }
+
+    async generatePdfToStream(stream: NodeJS.WritableStream): Promise<void> {
+        const buffer = await this.generatePdfBuffer();
+        await new Promise<void>((resolve, reject) => {
+            stream.once('error', reject);
+            stream.end(buffer, resolve);
+        });
+    }
+}
 
 /**
  * Fluent document entry point mirroring QuestPDF.Fluent.Document.
@@ -22,6 +155,25 @@ export class Document implements IDocument {
 
     static create(handler: (container: IDocumentContainer) => void): Document {
         return new Document(handler);
+    }
+
+    static from(document: IDocument): Document {
+        if (document instanceof Document) {
+            return document;
+        }
+        return Document.create((c) => document.compose(c))
+            .withMetadata(document.getMetadata())
+            .withSettings(document.getSettings());
+    }
+
+    static merge(documents: readonly IDocument[]): MergedDocument;
+    static merge(...documents: IDocument[]): MergedDocument;
+    static merge(
+        first: IDocument | readonly IDocument[],
+        ...rest: IDocument[]
+    ): MergedDocument {
+        const list = Array.isArray(first) ? [...first, ...rest] : [first as IDocument, ...rest];
+        return new MergedDocument(list);
     }
 
     withMetadata(metadata: DocumentMetadata): this {
@@ -46,9 +198,6 @@ export class Document implements IDocument {
         this.contentSource(container);
     }
 
-    /**
-     * Generates the PDF into a Buffer, or saves it to `filePath` when provided.
-     */
     generatePdf(): Promise<Buffer>;
     generatePdf(filePath: string): Promise<void>;
     generatePdf(filePath?: string): Promise<Buffer | void> {
@@ -58,26 +207,18 @@ export class Document implements IDocument {
         return this.generatePdfBuffer();
     }
 
-    generatePdfBuffer(): Promise<Buffer> {
-        return new Promise<Buffer>((resolve, reject) => {
-            const chunks: Buffer[] = [];
-            const stream = new PassThrough();
-
-            stream.on('data', (chunk: Buffer) => {
-                chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-            });
-            stream.on('end', () => resolve(Buffer.concat(chunks)));
-            stream.on('error', reject);
-
-            try {
-                DocumentGenerator.renderToStream(this, stream);
-            } catch (error) {
-                reject(error);
-            }
-        });
+    async generatePdfBuffer(): Promise<Buffer> {
+        const raw = await streamToBuffer((stream) => DocumentGenerator.renderToStream(this, stream));
+        return applyPostProcessing(raw, this.settings);
     }
 
-    generatePdfToFile(filePath: string): Promise<void> {
+    async generatePdfToFile(filePath: string): Promise<void> {
+        if (this.settings.pdfaConformance && this.settings.pdfaConformance !== PDFA_Conformance.None) {
+            const buffer = await this.generatePdfBuffer();
+            writeBufferToFile(filePath, buffer);
+            return;
+        }
+
         return new Promise<void>((resolve, reject) => {
             const dir = path.dirname(filePath);
             if (dir && !fs.existsSync(dir)) {
@@ -97,7 +238,16 @@ export class Document implements IDocument {
         });
     }
 
-    generatePdfToStream(stream: NodeJS.WritableStream): Promise<void> {
+    async generatePdfToStream(stream: NodeJS.WritableStream): Promise<void> {
+        if (this.settings.pdfaConformance && this.settings.pdfaConformance !== PDFA_Conformance.None) {
+            const buffer = await this.generatePdfBuffer();
+            await new Promise<void>((resolve, reject) => {
+                stream.once('error', reject);
+                stream.end(buffer, resolve);
+            });
+            return;
+        }
+
         return new Promise<void>((resolve, reject) => {
             stream.once('finish', () => resolve());
             stream.once('error', reject);

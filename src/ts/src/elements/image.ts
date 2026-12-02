@@ -1,12 +1,18 @@
+import fs from 'node:fs';
+import { Color } from '../core/color.js';
 import { AspectRatioOption, ContentDirection } from '../core/metadata.js';
+import type { IPageContext } from '../core/pageContext.js';
 import { Position, SIZE_EPSILON, Size } from '../core/size.js';
 import { SpacePlan, SpacePlanType } from '../core/spacePlan.js';
 import {
     BaseContainer,
+    type DynamicImageContext,
     Element,
     type IContentDirectionAware,
     type IImageDescriptor,
+    type IPageContextAware,
     type IStateful,
+    type ISvgDescriptor,
     isEmptyElement,
 } from './element.js';
 
@@ -92,7 +98,11 @@ export class AspectRatioElement extends BaseContainer implements IContentDirecti
     }
 }
 
-export class ImageElement extends Element implements IStateful {
+export interface IntrinsicAspectElement extends Element {
+    getIntrinsicAspectRatio(): number;
+}
+
+export class ImageElement extends Element implements IStateful, IntrinsicAspectElement {
     source: Buffer | string;
     private isRendered = false;
     private cachedRatio?: number;
@@ -103,28 +113,21 @@ export class ImageElement extends Element implements IStateful {
     }
 
     getIntrinsicAspectRatio(): number {
-        if (this.cachedRatio !== undefined) {
-            return this.cachedRatio;
+        if (this.cachedRatio === undefined) {
+            const dims = this.canvas.measureImage(this.source);
+            this.cachedRatio = dims.height > 0 ? dims.width / dims.height : 1;
         }
-        const dims = this.canvas.measureImage(this.source);
-        this.cachedRatio = dims.height > 0 ? dims.width / dims.height : 1;
         return this.cachedRatio;
     }
 
     override measure(availableSpace: Size): SpacePlan {
-        if (this.isRendered) {
-            return SpacePlan.empty();
-        }
-        if (availableSpace.isNegative()) {
-            return SpacePlan.wrap('The available space is negative.');
-        }
+        if (this.isRendered) return SpacePlan.empty();
+        if (availableSpace.isNegative()) return SpacePlan.wrap('The available space is negative.');
         return SpacePlan.fullRender(Size.Zero);
     }
 
     override draw(availableSpace: Size): void {
-        if (this.isRendered) {
-            return;
-        }
+        if (this.isRendered) return;
         this.canvas.drawImage(this.source, Position.Zero, availableSpace);
         this.isRendered = true;
     }
@@ -132,20 +135,157 @@ export class ImageElement extends Element implements IStateful {
     resetState(): void {
         this.isRendered = false;
     }
+
+    getState(): boolean {
+        return this.isRendered;
+    }
+
+    setState(state: unknown): void {
+        this.isRendered = Boolean(state);
+    }
+}
+
+export class SvgImageElement extends Element implements IStateful, IntrinsicAspectElement {
+    readonly svgContent: string;
+    private isRendered = false;
+    private cachedRatio?: number;
+
+    constructor(svgContentOrPath: string) {
+        super();
+        const trimmed = svgContentOrPath.trimStart();
+        this.svgContent = trimmed.startsWith('<')
+            ? svgContentOrPath
+            : fs.readFileSync(svgContentOrPath, 'utf8');
+    }
+
+    getIntrinsicAspectRatio(): number {
+        if (this.cachedRatio === undefined) {
+            const dims = this.canvas.measureSvg(this.svgContent);
+            this.cachedRatio = dims.height > 0 ? dims.width / dims.height : 1;
+        }
+        return this.cachedRatio;
+    }
+
+    override measure(availableSpace: Size): SpacePlan {
+        if (this.isRendered) return SpacePlan.empty();
+        if (availableSpace.isNegative()) return SpacePlan.wrap('The available space is negative.');
+        return SpacePlan.fullRender(Size.Zero);
+    }
+
+    override draw(availableSpace: Size): void {
+        if (this.isRendered) return;
+        this.canvas.drawSvg(this.svgContent, Position.Zero, availableSpace);
+        this.isRendered = true;
+    }
+
+    resetState(): void {
+        this.isRendered = false;
+    }
+
+    getState(): boolean {
+        return this.isRendered;
+    }
+
+    setState(state: unknown): void {
+        this.isRendered = Boolean(state);
+    }
+}
+
+export class SvgPathElement extends Element implements IStateful {
+    private isRendered = false;
+
+    constructor(
+        readonly pathData: string,
+        readonly fillColor: Color,
+    ) {
+        super();
+    }
+
+    override measure(availableSpace: Size): SpacePlan {
+        if (this.isRendered) return SpacePlan.empty();
+        if (availableSpace.isNegative()) return SpacePlan.wrap('The available space is negative.');
+        return SpacePlan.fullRender(Size.Zero);
+    }
+
+    override draw(_availableSpace: Size): void {
+        if (this.isRendered) return;
+        this.canvas.drawSvgPath(this.pathData, this.fillColor);
+        this.isRendered = true;
+    }
+
+    resetState(): void {
+        this.isRendered = false;
+    }
+
+    getState(): boolean {
+        return this.isRendered;
+    }
+
+    setState(state: unknown): void {
+        this.isRendered = Boolean(state);
+    }
+}
+
+export class DynamicMediaElement extends Element implements IStateful, IPageContextAware {
+    pageContext!: IPageContext;
+    private isRendered = false;
+
+    constructor(
+        private readonly kind: 'image' | 'svg',
+        private readonly generator: (context: DynamicImageContext) => Buffer | string,
+    ) {
+        super();
+    }
+
+    override measure(availableSpace: Size): SpacePlan {
+        if (this.isRendered) return SpacePlan.empty();
+        if (availableSpace.isNegative()) return SpacePlan.wrap('The available space is negative.');
+        return SpacePlan.fullRender(Size.Zero);
+    }
+
+    override draw(availableSpace: Size): void {
+        if (this.isRendered) return;
+        const output = this.generator({
+            availableSize: availableSpace,
+            pageNumber: this.pageContext.currentPage,
+            totalPages: this.pageContext.isInitialRenderingPhase
+                ? 1
+                : this.pageContext.documentLength,
+        });
+        if (this.kind === 'image') {
+            this.canvas.drawImage(output, Position.Zero, availableSpace);
+        } else {
+            this.canvas.drawSvg(String(output), Position.Zero, availableSpace);
+        }
+        this.isRendered = true;
+    }
+
+    resetState(): void {
+        this.isRendered = false;
+    }
+
+    getState(): boolean {
+        return this.isRendered;
+    }
+
+    setState(state: unknown): void {
+        this.isRendered = Boolean(state);
+    }
 }
 
 /**
- * Wrapper element that lazily resolves image intrinsic aspect ratio once canvas is injected.
+ * Shared wrapper that resolves intrinsic aspect ratio for raster images and SVGs once canvas is injected.
  */
-export class AutoAspectRatioImage extends AspectRatioElement {
-    private readonly imageElement: ImageElement;
+export class AutoAspectRatioMedia extends AspectRatioElement {
     private explicitOption?: AspectRatioOption;
     private unproportional = false;
 
-    constructor(imageElement: ImageElement, defaultOption: AspectRatioOption) {
+    constructor(
+        private readonly mediaElement: IntrinsicAspectElement,
+        defaultOption: AspectRatioOption,
+    ) {
         super();
-        this.imageElement = imageElement;
-        this.child = imageElement;
+        this.child = mediaElement;
         this.option = defaultOption;
     }
 
@@ -162,7 +302,7 @@ export class AutoAspectRatioImage extends AspectRatioElement {
 
     override measure(availableSpace: Size): SpacePlan {
         if (!this.unproportional) {
-            this.ratio = this.imageElement.getIntrinsicAspectRatio();
+            this.ratio = this.mediaElement.getIntrinsicAspectRatio();
             if (this.explicitOption !== undefined) {
                 this.option = this.explicitOption;
             }
@@ -172,14 +312,14 @@ export class AutoAspectRatioImage extends AspectRatioElement {
 
     override draw(availableSpace: Size): void {
         if (!this.unproportional) {
-            this.ratio = this.imageElement.getIntrinsicAspectRatio();
+            this.ratio = this.mediaElement.getIntrinsicAspectRatio();
         }
         super.draw(availableSpace);
     }
 }
 
-export class ImageDescriptor implements IImageDescriptor {
-    constructor(private readonly wrapper: AutoAspectRatioImage) {}
+export class MediaAspectRatioDescriptor implements IImageDescriptor, ISvgDescriptor {
+    constructor(private readonly wrapper: AutoAspectRatioMedia) {}
 
     fitWidth(): this {
         this.wrapper.setOption(AspectRatioOption.FitWidth);

@@ -3,6 +3,7 @@ import { Colors } from '../core/colors.js';
 import { DocumentComposeError } from '../core/errors.js';
 import {
     AspectRatioOption,
+    type BoxShadowStyle,
     ContentDirection,
     HorizontalAlignment,
     VerticalAlignment,
@@ -14,6 +15,8 @@ import { TextStyle } from '../core/textStyle.js';
 import { Unit, toPoints } from '../core/unit.js';
 import {
     BaseContainer,
+    type DynamicContext,
+    type DynamicImageContext,
     Element,
     Empty,
     type IColumnDescriptor,
@@ -21,14 +24,19 @@ import {
     type IContainer,
     type IContentDirectionAware,
     type IDecorationDescriptor,
+    type IDynamicComponent,
+    type IGridDescriptor,
     type IImageDescriptor,
+    type IInlinedDescriptor,
     type ILayerElement,
     type ILayersDescriptor,
     type ILineDescriptor,
+    type IMultiColumnDescriptor,
     type IPageContextAware,
     type IRowDescriptor,
     type IRowItemElement,
     type IStateful,
+    type ISvgDescriptor,
     type ITableCellContainer,
     type ITableCellElement,
     type ITableDescriptor,
@@ -37,6 +45,9 @@ import {
     type ITextStyleAware,
     RowItemType,
     type ShowIfContext,
+    applyContentDirection,
+    applyInheritedTextStyle,
+    injectDependencies,
     isEmptyElement,
     registerElementFactories,
     resetAllStates,
@@ -44,14 +55,20 @@ import {
 } from './element.js';
 import {
     AspectRatioElement,
-    AutoAspectRatioImage,
-    ImageDescriptor,
+    AutoAspectRatioMedia,
+    DynamicMediaElement,
     ImageElement,
+    MediaAspectRatioDescriptor,
+    SvgImageElement,
+    SvgPathElement,
 } from './image.js';
 import {
     ColumnDescriptor,
     DecorationDescriptor,
+    GridDescriptor,
+    InlinedDescriptor,
     LayersDescriptor,
+    MultiColumnDescriptor,
     RowDescriptor,
 } from './layout.js';
 import { LineDescriptor, LineElement, LineType } from './line.js';
@@ -172,6 +189,17 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
     background(color: ColorInput): IContainer {
         const box = this.getOrWrapStyledBox();
         box.backgroundColorValue = Color.parse(color);
+        box.backgroundGradientColors = undefined;
+        return box;
+    }
+
+    backgroundLinearGradient(angle: number, colors: ColorInput[]): IContainer {
+        if (colors.length === 0) {
+            throw new RangeError('Linear gradient requires at least one color.');
+        }
+        const box = this.getOrWrapStyledBox();
+        box.backgroundGradientColors = colors.map((c) => Color.parse(c));
+        box.backgroundGradientAngle = angle;
         return box;
     }
 
@@ -223,6 +251,17 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
     borderColor(color: ColorInput): IContainer {
         const box = this.getOrWrapStyledBox();
         box.borderColorValue = Color.parse(color);
+        box.borderGradientColors = undefined;
+        return box;
+    }
+
+    borderLinearGradient(angle: number, colors: ColorInput[]): IContainer {
+        if (colors.length === 0) {
+            throw new RangeError('Linear gradient border requires at least one color.');
+        }
+        const box = this.getOrWrapStyledBox();
+        box.borderGradientColors = colors.map((c) => Color.parse(c));
+        box.borderGradientAngle = angle;
         return box;
     }
 
@@ -289,6 +328,12 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
 
     cornerRadiusBottomRight(value: number, unit: Unit = Unit.Point): IContainer {
         return this.applyCornerRadius(undefined, undefined, toPoints(value, unit));
+    }
+
+    shadow(style: BoxShadowStyle): IContainer {
+        const box = this.getOrWrapStyledBox();
+        box.shadowStyle = style;
+        return box;
     }
 
     // --- Constrained & Extend & Shrink & AspectRatio ---
@@ -376,6 +421,10 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         return this.element(new ShrinkElement());
     }
 
+    unconstrained(): IContainer {
+        return this.element(new UnconstrainedElement());
+    }
+
     aspectRatio(ratio: number): IContainer {
         if (ratio <= 0) {
             throw new RangeError('Aspect ratio must be greater than zero.');
@@ -387,6 +436,118 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         el.child = container;
         this.element(el);
         return container;
+    }
+
+    private getOrWrapScale(): ScaleElement {
+        return this instanceof ScaleElement ? this : this.element(new ScaleElement());
+    }
+
+    scale(factor: number): IContainer {
+        if (!Number.isFinite(factor) || Math.abs(factor) < SIZE_EPSILON) {
+            throw new RangeError('Scale factor must be a finite non-zero number.');
+        }
+        const s = this.getOrWrapScale();
+        s.scaleX *= factor;
+        s.scaleY *= factor;
+        return s;
+    }
+
+    scaleHorizontal(factor: number): IContainer {
+        if (!Number.isFinite(factor) || Math.abs(factor) < SIZE_EPSILON) {
+            throw new RangeError('Scale factor must be a finite non-zero number.');
+        }
+        const s = this.getOrWrapScale();
+        s.scaleX *= factor;
+        return s;
+    }
+
+    scaleVertical(factor: number): IContainer {
+        if (!Number.isFinite(factor) || Math.abs(factor) < SIZE_EPSILON) {
+            throw new RangeError('Scale factor must be a finite non-zero number.');
+        }
+        const s = this.getOrWrapScale();
+        s.scaleY *= factor;
+        return s;
+    }
+
+    scaleToFit(): IContainer {
+        return this.element(new ScaleToFitElement());
+    }
+
+    flipHorizontal(): IContainer {
+        return this.scaleHorizontal(-1);
+    }
+
+    flipVertical(): IContainer {
+        return this.scaleVertical(-1);
+    }
+
+    flipOver(): IContainer {
+        return this.scale(-1);
+    }
+
+    rotate(angle: number): IContainer {
+        if (!Number.isFinite(angle)) {
+            throw new RangeError('Rotation angle must be finite.');
+        }
+        const el = this instanceof RotateElement ? this : this.element(new RotateElement());
+        el.angleValue += angle;
+        return el;
+    }
+
+    private applyRotateLayout(turnsDelta: number): IContainer {
+        const el =
+            this instanceof RotateLayoutElement ? this : this.element(new RotateLayoutElement());
+        el.turnCount += turnsDelta;
+        return el;
+    }
+
+    rotateLayoutClockwise(): IContainer {
+        return this.applyRotateLayout(1);
+    }
+
+    rotateLayoutCounterclockwise(): IContainer {
+        return this.applyRotateLayout(-1);
+    }
+
+    rotateRight(): IContainer {
+        return this.applyRotateLayout(1);
+    }
+
+    rotateLeft(): IContainer {
+        return this.applyRotateLayout(-1);
+    }
+
+    private applyOffset(x: number, y: number): IContainer {
+        const el = this instanceof OffsetElement ? this : this.element(new OffsetElement());
+        el.offsetX += x;
+        el.offsetY += y;
+        return el;
+    }
+
+    translate(x: number, y: number, unit: Unit = Unit.Point): IContainer {
+        return this.applyOffset(toPoints(x, unit), toPoints(y, unit));
+    }
+
+    translateX(value: number, unit: Unit = Unit.Point): IContainer {
+        return this.applyOffset(toPoints(value, unit), 0);
+    }
+
+    translateY(value: number, unit: Unit = Unit.Point): IContainer {
+        return this.applyOffset(0, toPoints(value, unit));
+    }
+
+    zIndex(depth: number): IContainer {
+        if (!Number.isFinite(depth)) {
+            throw new RangeError('zIndex depth must be a finite number.');
+        }
+        if (this instanceof LayerElement) {
+            this.zIndexDepth = depth;
+            return this;
+        }
+        const el = this instanceof ZIndexElement ? this : this.element(new ZIndexElement());
+        el.zIndexDepth = depth;
+        return el;
     }
 
     // --- Alignment ---
@@ -448,8 +609,16 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         return this.element(new ShowOnceElement());
     }
 
+    showOnlyFirstOccurrence(): IContainer {
+        return this.showOnce();
+    }
+
     skipOnce(): IContainer {
         return this.element(new SkipOnceElement());
+    }
+
+    skipFirstOccurrence(): IContainer {
+        return this.skipOnce();
     }
 
     showEntire(): IContainer {
@@ -474,6 +643,18 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         return this.element(node);
     }
 
+    preventPageBreak(): IContainer {
+        return this.keepTogether();
+    }
+
+    keepTogether(): IContainer {
+        return this.element(new KeepTogetherElement());
+    }
+
+    stopPaging(): IContainer {
+        return this.element(new StopPagingElement());
+    }
+
     repeat(): IContainer {
         return this.element(new RepeatContentElement());
     }
@@ -492,6 +673,11 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         return this.element(node);
     }
 
+    sectionLink(sectionName: string): IContainer {
+        const node = new SectionLinkElement(sectionName);
+        return this.element(node);
+    }
+
     contentFromLeftToRight(): IContainer {
         const node = new ContentDirectionSetterElement(ContentDirection.LeftToRight);
         return this.element(node);
@@ -500,6 +686,19 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
     contentFromRightToLeft(): IContainer {
         const node = new ContentDirectionSetterElement(ContentDirection.RightToLeft);
         return this.element(node);
+    }
+
+    lazy(handler: (container: IContainer) => void): void {
+        this.element(new LazyElement(handler));
+    }
+
+    dynamic<TState = unknown>(component: IDynamicComponent<TState>): void {
+        this.element(new DynamicHostElement(component));
+    }
+
+    debugArea(text?: string, color?: ColorInput): IContainer {
+        const parsedColor = color !== undefined ? Color.parse(color) : Colors.Red.Medium;
+        return this.element(new DebugAreaElement(text, parsedColor));
     }
 
     // --- Leaf & Composite Content ---
@@ -528,8 +727,7 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         return new TextBlockDescriptor(block, blockItem);
     }
 
-    image(source: Buffer | string): IImageDescriptor {
-        const imageElement = new ImageElement(source);
+    private wrapMedia(mediaElement: ImageElement | SvgImageElement): MediaAspectRatioDescriptor {
         let defaultOption = AspectRatioOption.FitWidth;
         if (this instanceof ConstrainedElement) {
             if (this.hasWidthConstraint && this.hasHeightConstraint) {
@@ -538,9 +736,38 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
                 defaultOption = AspectRatioOption.FitHeight;
             }
         }
-        const wrapper = new AutoAspectRatioImage(imageElement, defaultOption);
+        const wrapper = new AutoAspectRatioMedia(mediaElement, defaultOption);
         this.element(wrapper);
-        return new ImageDescriptor(wrapper);
+        return new MediaAspectRatioDescriptor(wrapper);
+    }
+
+    image(source: Buffer | string): IImageDescriptor;
+    image(source: (context: DynamicImageContext) => Buffer | string): void;
+    image(
+        source: Buffer | string | ((context: DynamicImageContext) => Buffer | string),
+    ): IImageDescriptor | void {
+        if (typeof source === 'function') {
+            this.element(new DynamicMediaElement('image', source));
+            return;
+        }
+        return this.wrapMedia(new ImageElement(source));
+    }
+
+    svg(svgContentOrPath: string): ISvgDescriptor;
+    svg(source: (context: DynamicImageContext) => string): void;
+    svg(
+        svgSource: string | ((context: DynamicImageContext) => string),
+    ): ISvgDescriptor | void {
+        if (typeof svgSource === 'function') {
+            this.element(new DynamicMediaElement('svg', svgSource));
+            return;
+        }
+        return this.wrapMedia(new SvgImageElement(svgSource));
+    }
+
+    svgPath(pathData: string, fillColor?: ColorInput): void {
+        const color = fillColor !== undefined ? Color.parse(fillColor) : Colors.Black;
+        this.element(new SvgPathElement(pathData, color));
     }
 
     lineHorizontal(thickness: number, unit: Unit = Unit.Point): ILineDescriptor {
@@ -601,6 +828,24 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         const descriptor = new LayersDescriptor();
         handler(descriptor);
         this.element(descriptor.layers);
+    }
+
+    inlined(handler: (inlined: IInlinedDescriptor) => void): void {
+        const descriptor = new InlinedDescriptor();
+        handler(descriptor);
+        this.element(descriptor.inlined);
+    }
+
+    multiColumn(handler: (multiColumn: IMultiColumnDescriptor) => void): void {
+        const descriptor = new MultiColumnDescriptor();
+        handler(descriptor);
+        this.element(descriptor.multiColumn);
+    }
+
+    grid(handler: (grid: IGridDescriptor) => void): void {
+        const descriptor = new GridDescriptor();
+        handler(descriptor);
+        this.element(descriptor.createElement());
     }
 }
 
@@ -847,13 +1092,19 @@ export class StyledBoxElement extends FluentContainer {
     borderBottomValue = 0;
 
     backgroundColorValue: Color = Colors.Transparent;
+    backgroundGradientColors?: Color[];
+    backgroundGradientAngle = 0;
+
     borderColorValue: Color = Colors.Transparent;
+    borderGradientColors?: Color[];
+    borderGradientAngle = 0;
 
     radiusTopLeft = 0;
     radiusTopRight = 0;
     radiusBottomRight = 0;
     radiusBottomLeft = 0;
     borderAlignmentValue?: number;
+    shadowStyle?: BoxShadowStyle;
 
     private get hasBorder(): boolean {
         return (
@@ -886,6 +1137,17 @@ export class StyledBoxElement extends FluentContainer {
             return;
         }
 
+        const radii: [number, number, number, number] = [
+            this.radiusTopLeft,
+            this.radiusTopRight,
+            this.radiusBottomRight,
+            this.radiusBottomLeft,
+        ];
+
+        if (this.shadowStyle) {
+            this.canvas.drawShadow(Position.Zero, availableSpace, this.shadowStyle, radii);
+        }
+
         const alignment =
             this.borderAlignmentValue ?? (this.hasRoundedCorners ? 0 : 0.5);
 
@@ -901,7 +1163,15 @@ export class StyledBoxElement extends FluentContainer {
             );
         }
 
-        if (!this.backgroundColorValue.isTransparent) {
+        if (this.backgroundGradientColors && this.backgroundGradientColors.length > 0) {
+            this.canvas.drawLinearGradientRectangle(
+                Position.Zero,
+                availableSpace,
+                this.backgroundGradientAngle,
+                this.backgroundGradientColors,
+                radii,
+            );
+        } else if (!this.backgroundColorValue.isTransparent) {
             this.canvas.drawRectangle(Position.Zero, availableSpace, this.backgroundColorValue);
         }
 
@@ -911,7 +1181,10 @@ export class StyledBoxElement extends FluentContainer {
             this.canvas.restore();
         }
 
-        if (!this.hasBorder || this.borderColorValue.isTransparent) {
+        const hasBorderPaint =
+            (this.borderGradientColors && this.borderGradientColors.length > 0) ||
+            !this.borderColorValue.isTransparent;
+        if (!this.hasBorder || !hasBorderPaint) {
             return;
         }
 
@@ -923,16 +1196,26 @@ export class StyledBoxElement extends FluentContainer {
                 Math.max(0, availableSpace.width - 2 * offset),
                 Math.max(0, availableSpace.height - 2 * offset),
             );
-            if (this.hasRoundedCorners) {
+            const borderRadii: [number, number, number, number] = [
+                Math.max(0, this.radiusTopLeft - offset),
+                Math.max(0, this.radiusTopRight - offset),
+                Math.max(0, this.radiusBottomRight - offset),
+                Math.max(0, this.radiusBottomLeft - offset),
+            ];
+            if (this.borderGradientColors && this.borderGradientColors.length > 0) {
+                this.canvas.drawLinearGradientBorder(
+                    rectPos,
+                    rectSize,
+                    this.borderGradientAngle,
+                    this.borderGradientColors,
+                    borderRadii,
+                    t,
+                );
+            } else if (this.hasRoundedCorners) {
                 this.canvas.drawRoundedRectangle(
                     rectPos,
                     rectSize,
-                    [
-                        Math.max(0, this.radiusTopLeft - offset),
-                        Math.max(0, this.radiusTopRight - offset),
-                        Math.max(0, this.radiusBottomRight - offset),
-                        Math.max(0, this.radiusBottomLeft - offset),
-                    ],
+                    borderRadii,
                     undefined,
                     this.borderColorValue,
                     t,
@@ -949,33 +1232,41 @@ export class StyledBoxElement extends FluentContainer {
         const rightOut = this.borderRightValue * alignment;
         const topOut = this.borderTopValue * alignment;
         const bottomOut = this.borderBottomValue * alignment;
+        const drawStrip = (pos: Position, size: Size): void => {
+            if (this.borderGradientColors && this.borderGradientColors.length > 0) {
+                this.canvas.drawLinearGradientRectangle(
+                    pos,
+                    size,
+                    this.borderGradientAngle,
+                    this.borderGradientColors,
+                );
+            } else {
+                this.canvas.drawRectangle(pos, size, this.borderColorValue);
+            }
+        };
 
         if (this.borderTopValue > 0) {
-            this.canvas.drawRectangle(
+            drawStrip(
                 new Position(-leftOut, -topOut),
                 new Size(w + leftOut + rightOut, this.borderTopValue),
-                this.borderColorValue,
             );
         }
         if (this.borderBottomValue > 0) {
-            this.canvas.drawRectangle(
+            drawStrip(
                 new Position(-leftOut, h - this.borderBottomValue + bottomOut),
                 new Size(w + leftOut + rightOut, this.borderBottomValue),
-                this.borderColorValue,
             );
         }
         if (this.borderLeftValue > 0) {
-            this.canvas.drawRectangle(
+            drawStrip(
                 new Position(-leftOut, -topOut),
                 new Size(this.borderLeftValue, h + topOut + bottomOut),
-                this.borderColorValue,
             );
         }
         if (this.borderRightValue > 0) {
-            this.canvas.drawRectangle(
+            drawStrip(
                 new Position(w - this.borderRightValue + rightOut, -topOut),
                 new Size(this.borderRightValue, h + topOut + bottomOut),
-                this.borderColorValue,
             );
         }
     }
@@ -1026,6 +1317,14 @@ export class ShowOnceElement extends FluentContainer implements IStateful {
             this.isRendered = false;
         }
     }
+
+    getState(): boolean {
+        return this.isRendered;
+    }
+
+    setState(state: unknown): void {
+        this.isRendered = Boolean(state);
+    }
 }
 
 export class SkipOnceElement extends FluentContainer implements IStateful {
@@ -1049,6 +1348,14 @@ export class SkipOnceElement extends FluentContainer implements IStateful {
         if (hardReset) {
             this.firstPageWasSkipped = false;
         }
+    }
+
+    getState(): boolean {
+        return this.firstPageWasSkipped;
+    }
+
+    setState(state: unknown): void {
+        this.firstPageWasSkipped = Boolean(state);
     }
 }
 
@@ -1149,6 +1456,14 @@ export class EnsureSpaceElement extends FluentContainer implements IStateful {
             this.isFirstPageRendered = false;
         }
     }
+
+    getState(): boolean {
+        return this.isFirstPageRendered;
+    }
+
+    setState(state: unknown): void {
+        this.isFirstPageRendered = Boolean(state);
+    }
 }
 
 export class PageBreakElement extends Element implements IStateful {
@@ -1170,6 +1485,14 @@ export class PageBreakElement extends Element implements IStateful {
 
     resetState(): void {
         this.isRendered = false;
+    }
+
+    getState(): boolean {
+        return this.isRendered;
+    }
+
+    setState(state: unknown): void {
+        this.isRendered = Boolean(state);
     }
 }
 
@@ -1217,7 +1540,39 @@ export class SectionElement extends FluentContainer implements IPageContextAware
         const measurement = super.measure(availableSpace);
         if (measurement.type !== SpacePlanType.Empty) {
             this.pageContext.setSectionPage(this.sectionName);
+            this.canvas.registerSectionDestination(this.sectionName);
         }
+        super.draw(availableSpace);
+    }
+}
+
+export class SectionLinkElement extends FluentContainer implements IContentDirectionAware {
+    contentDirection?: ContentDirection = undefined;
+    readonly sectionName: string;
+
+    constructor(sectionName: string) {
+        super();
+        this.sectionName = sectionName;
+    }
+
+    override draw(availableSpace: Size): void {
+        const measurement = super.measure(availableSpace);
+        if (
+            measurement.type === SpacePlanType.Empty ||
+            measurement.type === SpacePlanType.Wrap
+        ) {
+            return;
+        }
+        const dir = this.contentDirection ?? ContentDirection.LeftToRight;
+        const offset =
+            dir === ContentDirection.LeftToRight
+                ? Position.Zero
+                : new Position(availableSpace.width - measurement.width, 0);
+
+        this.canvas.translate(offset);
+        this.canvas.drawSectionLink(Position.Zero, availableSpace, this.sectionName);
+        this.canvas.translate(offset.reverse());
+
         super.draw(availableSpace);
     }
 }
@@ -1245,6 +1600,14 @@ export class RepeatContentElement extends FluentContainer implements IStateful {
             resetAllStates(this.child, true);
         }
     }
+
+    getState(): boolean {
+        return this.isFullyRendered;
+    }
+
+    setState(state: unknown): void {
+        this.isFullyRendered = Boolean(state);
+    }
 }
 
 export class RowItemElement extends FluentContainer implements IRowItemElement {
@@ -1262,6 +1625,7 @@ export class RowItemElement extends FluentContainer implements IRowItemElement {
 
 export class LayerElement extends FluentContainer implements ILayerElement {
     isPrimary: boolean;
+    zIndexDepth = 0;
 
     constructor(isPrimary: boolean) {
         super();
@@ -1274,7 +1638,7 @@ export class TableCellElement extends FluentContainer implements ITableCellEleme
     rowSpanCount = 1;
     columnIndex = 0;
     columnSpanCount = 1;
-    zIndex = 0;
+    zIndexValue = 0;
     isFullyRendered = false;
 
     override column(value: number): ITableCellContainer;
@@ -1315,6 +1679,486 @@ export class TableCellElement extends FluentContainer implements ITableCellEleme
         if (value < 1) throw new RangeError('Table rowSpan must be >= 1.');
         this.rowSpanCount = Math.floor(value);
         return this;
+    }
+}
+
+export class UnconstrainedElement extends FluentContainer {
+    override measure(_availableSpace: Size): SpacePlan {
+        const measurement = super.measure(Size.Max);
+        if (measurement.type === SpacePlanType.Empty || measurement.type === SpacePlanType.Wrap) {
+            return measurement;
+        }
+        return SpacePlan.fullRender(Size.Zero);
+    }
+
+    override draw(_availableSpace: Size): void {
+        super.draw(Size.Max);
+    }
+}
+
+export class ScaleElement extends FluentContainer {
+    scaleX = 1;
+    scaleY = 1;
+
+    override measure(availableSpace: Size): SpacePlan {
+        const sx = Math.abs(this.scaleX);
+        const sy = Math.abs(this.scaleY);
+        if (sx < SIZE_EPSILON || sy < SIZE_EPSILON) {
+            return SpacePlan.empty();
+        }
+
+        const childSpace = new Size(availableSpace.width / sx, availableSpace.height / sy);
+        const measurement = super.measure(childSpace);
+        if (measurement.type === SpacePlanType.Empty || measurement.type === SpacePlanType.Wrap) {
+            return measurement;
+        }
+
+        const scaled = new Size(measurement.width * sx, measurement.height * sy);
+        return measurement.type === SpacePlanType.PartialRender
+            ? SpacePlan.partialRender(scaled)
+            : SpacePlan.fullRender(scaled);
+    }
+
+    override draw(availableSpace: Size): void {
+        const sx = Math.abs(this.scaleX);
+        const sy = Math.abs(this.scaleY);
+        if (sx < SIZE_EPSILON || sy < SIZE_EPSILON) {
+            return;
+        }
+
+        this.canvas.save();
+        if (this.scaleX < 0 || this.scaleY < 0) {
+            this.canvas.translate(
+                new Position(
+                    this.scaleX < 0 ? availableSpace.width : 0,
+                    this.scaleY < 0 ? availableSpace.height : 0,
+                ),
+            );
+        }
+        this.canvas.scale(this.scaleX, this.scaleY);
+        super.draw(new Size(availableSpace.width / sx, availableSpace.height / sy));
+        this.canvas.restore();
+    }
+}
+
+export class ScaleToFitElement extends FluentContainer {
+    private findFittingScale(availableSpace: Size): { factor: number; measurement: SpacePlan } | null {
+        const full = super.measure(availableSpace);
+        if (full.type === SpacePlanType.Empty || full.type === SpacePlanType.FullRender) {
+            return { factor: 1, measurement: full };
+        }
+
+        let min = SIZE_EPSILON;
+        let max = 1;
+        let bestFactor = 0;
+        let bestMeasurement: SpacePlan | null = null;
+
+        for (let iter = 0; iter < 8; iter++) {
+            const mid = (min + max) / 2;
+            const probe = super.measure(
+                new Size(availableSpace.width / mid, availableSpace.height / mid),
+            );
+            if (probe.type === SpacePlanType.Empty || probe.type === SpacePlanType.FullRender) {
+                bestFactor = mid;
+                bestMeasurement = probe;
+                min = mid;
+            } else {
+                max = mid;
+            }
+        }
+
+        return bestMeasurement ? { factor: bestFactor, measurement: bestMeasurement } : null;
+    }
+
+    override measure(availableSpace: Size): SpacePlan {
+        if (availableSpace.isCloseToZero()) {
+            return SpacePlan.wrap('Available space is zero in scaleToFit().');
+        }
+        const fit = this.findFittingScale(availableSpace);
+        if (!fit) {
+            return SpacePlan.wrap('Content cannot fit inside available space even when scaled down.');
+        }
+        if (fit.measurement.type === SpacePlanType.Empty) {
+            return SpacePlan.empty();
+        }
+        return SpacePlan.fullRender(
+            new Size(fit.measurement.width * fit.factor, fit.measurement.height * fit.factor),
+        );
+    }
+
+    override draw(availableSpace: Size): void {
+        if (availableSpace.isCloseToZero()) {
+            return;
+        }
+        const fit = this.findFittingScale(availableSpace);
+        if (!fit || fit.measurement.type === SpacePlanType.Empty) {
+            return;
+        }
+        this.canvas.save();
+        this.canvas.scale(fit.factor, fit.factor);
+        super.draw(new Size(availableSpace.width / fit.factor, availableSpace.height / fit.factor));
+        this.canvas.restore();
+    }
+}
+
+export class RotateElement extends FluentContainer {
+    angleValue = 0;
+
+    override draw(availableSpace: Size): void {
+        this.canvas.save();
+        const center = new Position(availableSpace.width / 2, availableSpace.height / 2);
+        this.canvas.translate(center);
+        this.canvas.rotate(this.angleValue);
+        this.canvas.translate(center.reverse());
+        super.draw(availableSpace);
+        this.canvas.restore();
+    }
+}
+
+export class RotateLayoutElement extends FluentContainer {
+    turnCount = 0;
+
+    private get normalizedTurns(): number {
+        return ((this.turnCount % 4) + 4) % 4;
+    }
+
+    private get isOddTurn(): boolean {
+        return this.normalizedTurns % 2 === 1;
+    }
+
+    override measure(availableSpace: Size): SpacePlan {
+        const childSpace = this.isOddTurn
+            ? new Size(availableSpace.height, availableSpace.width)
+            : availableSpace;
+        const m = super.measure(childSpace);
+        if (m.type === SpacePlanType.Empty || m.type === SpacePlanType.Wrap) {
+            return m;
+        }
+        const rotatedSize = this.isOddTurn ? new Size(m.height, m.width) : m.toSize();
+        return m.type === SpacePlanType.PartialRender
+            ? SpacePlan.partialRender(rotatedSize)
+            : SpacePlan.fullRender(rotatedSize);
+    }
+
+    override draw(availableSpace: Size): void {
+        const turns = this.normalizedTurns;
+        const childSpace = this.isOddTurn
+            ? new Size(availableSpace.height, availableSpace.width)
+            : availableSpace;
+
+        this.canvas.save();
+        if (turns === 1) {
+            this.canvas.translate(new Position(availableSpace.width, 0));
+            this.canvas.rotate(90);
+        } else if (turns === 2) {
+            this.canvas.translate(new Position(availableSpace.width, availableSpace.height));
+            this.canvas.rotate(180);
+        } else if (turns === 3) {
+            this.canvas.translate(new Position(0, availableSpace.height));
+            this.canvas.rotate(-90);
+        }
+        super.draw(childSpace);
+        this.canvas.restore();
+    }
+}
+
+export class OffsetElement extends FluentContainer implements IContentDirectionAware {
+    contentDirection?: ContentDirection = undefined;
+    offsetX = 0;
+    offsetY = 0;
+
+    override draw(availableSpace: Size): void {
+        const dir = this.contentDirection ?? ContentDirection.LeftToRight;
+        const effectiveX = dir === ContentDirection.LeftToRight ? this.offsetX : -this.offsetX;
+        const offset = new Position(effectiveX, this.offsetY);
+        this.canvas.translate(offset);
+        super.draw(availableSpace);
+        this.canvas.translate(offset.reverse());
+    }
+}
+
+export class ZIndexElement extends FluentContainer {
+    zIndexDepth = 0;
+}
+
+export class StopPagingElement extends FluentContainer implements IStateful {
+    private isRendered = false;
+
+    override measure(availableSpace: Size): SpacePlan {
+        if (this.isRendered) {
+            return SpacePlan.empty();
+        }
+        const measurement = super.measure(availableSpace);
+        if (measurement.type === SpacePlanType.Empty) {
+            return SpacePlan.empty();
+        }
+        if (measurement.type === SpacePlanType.Wrap) {
+            return SpacePlan.fullRender(Size.Zero);
+        }
+        return SpacePlan.fullRender(measurement.toSize());
+    }
+
+    override draw(availableSpace: Size): void {
+        if (this.isRendered) {
+            return;
+        }
+        const measurement = super.measure(availableSpace);
+        if (
+            measurement.type === SpacePlanType.FullRender ||
+            measurement.type === SpacePlanType.PartialRender
+        ) {
+            super.draw(availableSpace);
+        }
+        this.isRendered = true;
+    }
+
+    resetState(): void {
+        this.isRendered = false;
+    }
+
+    getState(): boolean {
+        return this.isRendered;
+    }
+
+    setState(state: unknown): void {
+        this.isRendered = Boolean(state);
+    }
+}
+
+export class KeepTogetherElement extends FluentContainer implements IStateful {
+    private hasAttemptedOnPreviousPage = false;
+
+    override measure(availableSpace: Size): SpacePlan {
+        const measurement = super.measure(availableSpace);
+        if (this.hasAttemptedOnPreviousPage) {
+            return measurement;
+        }
+        if (
+            measurement.type === SpacePlanType.Empty ||
+            measurement.type === SpacePlanType.FullRender
+        ) {
+            return measurement;
+        }
+        return SpacePlan.partialRender(Size.Zero);
+    }
+
+    override draw(availableSpace: Size): void {
+        if (this.hasAttemptedOnPreviousPage) {
+            super.draw(availableSpace);
+            return;
+        }
+        const measurement = super.measure(availableSpace);
+        if (
+            measurement.type === SpacePlanType.Empty ||
+            measurement.type === SpacePlanType.FullRender
+        ) {
+            super.draw(availableSpace);
+        } else {
+            this.hasAttemptedOnPreviousPage = true;
+        }
+    }
+
+    resetState(hardReset = false): void {
+        if (hardReset) {
+            this.hasAttemptedOnPreviousPage = false;
+        }
+    }
+
+    getState(): boolean {
+        return this.hasAttemptedOnPreviousPage;
+    }
+
+    setState(state: unknown): void {
+        this.hasAttemptedOnPreviousPage = Boolean(state);
+    }
+}
+
+export class LazyElement
+    extends FluentContainer
+    implements IStateful, IPageContextAware, IContentDirectionAware, ITextStyleAware
+{
+    pageContext!: IPageContext;
+    contentDirection?: ContentDirection = undefined;
+    inheritedTextStyle: TextStyle = TextStyle.Default;
+    private materialized = false;
+
+    constructor(private readonly handler: (container: IContainer) => void) {
+        super();
+    }
+
+    private ensureMaterialized(): void {
+        if (this.materialized) {
+            return;
+        }
+        const built = new Container();
+        this.handler(built);
+        this.child = built;
+        this.materialized = true;
+
+        injectDependencies(built, this.pageContext, this.canvas);
+        applyInheritedTextStyle(built, this.inheritedTextStyle);
+        applyContentDirection(built, this.contentDirection ?? ContentDirection.LeftToRight);
+        resetAllStates(built, true);
+    }
+
+    override measure(availableSpace: Size): SpacePlan {
+        this.ensureMaterialized();
+        return super.measure(availableSpace);
+    }
+
+    override draw(availableSpace: Size): void {
+        this.ensureMaterialized();
+        super.draw(availableSpace);
+    }
+
+    resetState(hardReset = false): void {
+        if (hardReset) {
+            this.child = Empty.instance;
+            this.materialized = false;
+        }
+    }
+}
+
+function cloneState<T>(value: T): T {
+    if (value === null || typeof value !== 'object') {
+        return value;
+    }
+    try {
+        return structuredClone(value);
+    } catch {
+        return Array.isArray(value) ? ([...value] as unknown as T) : ({ ...value } as T);
+    }
+}
+
+export class DynamicHostElement<TState = unknown>
+    extends Element
+    implements IStateful, IPageContextAware, IContentDirectionAware, ITextStyleAware
+{
+    pageContext!: IPageContext;
+    contentDirection?: ContentDirection = undefined;
+    inheritedTextStyle: TextStyle = TextStyle.Default;
+
+    private readonly initialState: TState;
+    private hasMoreContent = true;
+
+    constructor(private readonly component: IDynamicComponent<TState>) {
+        super();
+        this.initialState = cloneState(component.state);
+    }
+
+    private buildContext(availableSize: Size): DynamicContext {
+        return {
+            pageNumber: this.pageContext.currentPage,
+            totalPages: this.pageContext.isInitialRenderingPhase
+                ? Math.max(1, this.pageContext.currentPage)
+                : this.pageContext.documentLength,
+            availableSize,
+            contentDirection: this.contentDirection ?? ContentDirection.LeftToRight,
+            textStyle: this.inheritedTextStyle,
+            createElement: (handler: (container: IContainer) => void): Element => {
+                const container = new Container();
+                handler(container);
+                return container;
+            },
+        };
+    }
+
+    private prepareChild(child: Element): void {
+        injectDependencies(child, this.pageContext, this.canvas);
+        applyInheritedTextStyle(child, this.inheritedTextStyle);
+        applyContentDirection(child, this.contentDirection ?? ContentDirection.LeftToRight);
+        resetAllStates(child, true);
+    }
+
+    override measure(availableSpace: Size): SpacePlan {
+        if (!this.hasMoreContent) {
+            return SpacePlan.empty();
+        }
+        const stateSnapshot = cloneState(this.component.state);
+        try {
+            const result = this.component.compose(this.buildContext(availableSpace));
+            this.prepareChild(result.content);
+            const m = result.content.measure(availableSpace);
+            if (m.type === SpacePlanType.Wrap || m.type === SpacePlanType.Empty) {
+                return m;
+            }
+            const measuredSize = m.toSize();
+            return result.hasMoreContent
+                ? SpacePlan.partialRender(measuredSize)
+                : SpacePlan.fullRender(measuredSize);
+        } finally {
+            this.component.state = stateSnapshot;
+        }
+    }
+
+    override draw(availableSpace: Size): void {
+        if (!this.hasMoreContent) {
+            return;
+        }
+        const result = this.component.compose(this.buildContext(availableSpace));
+        this.prepareChild(result.content);
+        result.content.draw(availableSpace);
+        this.hasMoreContent = result.hasMoreContent;
+    }
+
+    resetState(hardReset = false): void {
+        if (hardReset) {
+            this.hasMoreContent = true;
+            this.component.state = cloneState(this.initialState);
+        }
+    }
+
+    getState(): { hasMoreContent: boolean; state: TState } {
+        return {
+            hasMoreContent: this.hasMoreContent,
+            state: cloneState(this.component.state),
+        };
+    }
+
+    setState(snapshot: unknown): void {
+        const s = snapshot as { hasMoreContent: boolean; state: TState };
+        this.hasMoreContent = s.hasMoreContent;
+        this.component.state = cloneState(s.state);
+    }
+}
+
+export class DebugAreaElement extends FluentContainer {
+    private static readonly labelStyle = TextStyle.Default.fontSize(8)
+        .fontColor(Colors.White)
+        .resolve();
+
+    constructor(
+        private readonly label: string | undefined,
+        private readonly color: Color,
+    ) {
+        super();
+    }
+
+    override draw(availableSpace: Size): void {
+        super.draw(availableSpace);
+        if (availableSpace.isCloseToZero()) {
+            return;
+        }
+        const tint = Color.fromARGB(28, this.color.red, this.color.green, this.color.blue);
+        this.canvas.drawRectangle(Position.Zero, availableSpace, tint);
+        this.canvas.drawStrokeRectangle(Position.Zero, availableSpace, this.color, 1);
+
+        if (this.label && availableSpace.width >= 12 && availableSpace.height >= 12) {
+            const style = DebugAreaElement.labelStyle;
+            const textWidth = this.canvas.measureTextWidth(this.label, style);
+            const metrics = this.canvas.measureFontMetrics(style);
+            const badgeWidth = Math.min(availableSpace.width, textWidth + 6);
+            const badgeHeight = Math.min(availableSpace.height, Math.max(12, metrics.lineHeight + 2));
+            this.canvas.drawRectangle(Position.Zero, new Size(badgeWidth, badgeHeight), this.color);
+            this.canvas.drawTextFragment(
+                this.label,
+                3,
+                1 + metrics.ascender,
+                style,
+                textWidth,
+                metrics.lineHeight,
+            );
+        }
     }
 }
 

@@ -274,4 +274,28 @@ export class PageDescriptor {
         }
         return container;
     }
+
+    repeatingHeader(): IContainer;
+    repeatingHeader(handler: (container: IContainer) => void): void;
+    repeatingHeader(handler?: (container: IContainer) => void): IContainer | void {
+        return handler ? this.header(handler) : this.header();
+    }
+
+    repeatingFooter(): IContainer;
+    repeatingFooter(handler: (container: IContainer) => void): void;
+    repeatingFooter(handler?: (container: IContainer) => void): IContainer | void {
+        return handler ? this.footer(handler) : this.footer();
+    }
+
+    backgroundLayer(): IContainer;
+    backgroundLayer(handler: (container: IContainer) => void): void;
+    backgroundLayer(handler?: (container: IContainer) => void): IContainer | void {
+        return handler ? this.background(handler) : this.background();
+    }
+
+    foregroundLayer(): IContainer;
+    foregroundLayer(handler: (container: IContainer) => void): void;
+    foregroundLayer(handler?: (container: IContainer) => void): IContainer | void {
+        return handler ? this.foreground(handler) : this.foreground();
+    }
 }

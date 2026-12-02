@@ -1,12 +1,17 @@
 import type { ColorInput } from '../core/color.js';
-import { ContentDirection, TextHorizontalAlignment } from '../core/metadata.js';
+import {
+    ContentDirection,
+    TextHorizontalAlignment,
+    TextInjectedElementAlignment,
+} from '../core/metadata.js';
 import type { IPageContext } from '../core/pageContext.js';
-import { SIZE_EPSILON, Size } from '../core/size.js';
+import { Position, SIZE_EPSILON, Size } from '../core/size.js';
 import { SpacePlan } from '../core/spacePlan.js';
-import { FontPosition, type ResolvedTextStyle, TextDirection, TextStyle } from '../core/textStyle.js';
+import { FontPosition, type ResolvedTextStyle, TextStyle } from '../core/textStyle.js';
 import { Unit, toPoints } from '../core/unit.js';
 import {
     Element,
+    type IContainer,
     type IContentDirectionAware,
     type IPageContextAware,
     type IStateful,
@@ -16,11 +21,14 @@ import {
     type ITextSpanDescriptor,
     type ITextStyleAware,
     type PageNumberFormatter,
+    getElementFactories,
 } from './element.js';
 
 export interface TextBlockItem {
     style: TextStyle;
     isDynamicPageNumber: boolean;
+    inlineElement?: Element;
+    inlineAlignment?: TextInjectedElementAlignment;
     getText(pageContext: IPageContext): string;
 }
 
@@ -52,6 +60,22 @@ class TextBlockPageNumber implements TextBlockItem {
     }
 }
 
+class TextBlockInlineElement implements TextBlockItem {
+    readonly isDynamicPageNumber = false;
+    style: TextStyle = TextStyle.Default;
+    readonly inlineElement: Element;
+    readonly inlineAlignment: TextInjectedElementAlignment;
+
+    constructor(element: Element, alignment: TextInjectedElementAlignment) {
+        this.inlineElement = element;
+        this.inlineAlignment = alignment;
+    }
+
+    getText(): string {
+        return '';
+    }
+}
+
 interface Token {
     text: string;
     isWhitespace: boolean;
@@ -59,6 +83,9 @@ interface Token {
     width: number;
     ascender: number;
     lineHeight: number;
+    inlineElement?: Element;
+    inlineHeight?: number;
+    inlineAlignment?: TextInjectedElementAlignment;
 }
 
 interface LineFragment {
@@ -68,6 +95,9 @@ interface LineFragment {
     ascender: number;
     lineHeight: number;
     isWhitespace: boolean;
+    inlineElement?: Element;
+    inlineHeight?: number;
+    inlineAlignment?: TextInjectedElementAlignment;
 }
 
 interface WrappedLine {
@@ -105,13 +135,25 @@ export class TextBlock
     private cachedWidth = -1;
     private cachedLines: WrappedLine[] = [];
     private cachedTotalWidth = 0;
-    private hasDynamicPageNumbers?: boolean;
+    private hasDynamicItems?: boolean;
 
-    private containsDynamicPageNumbers(): boolean {
-        if (this.hasDynamicPageNumbers === undefined) {
-            this.hasDynamicPageNumbers = this.items.some((item) => item.isDynamicPageNumber);
+    override getChildren(): readonly Element[] {
+        const inlineChildren: Element[] = [];
+        for (const item of this.items) {
+            if (item.inlineElement) {
+                inlineChildren.push(item.inlineElement);
+            }
         }
-        return this.hasDynamicPageNumbers;
+        return inlineChildren;
+    }
+
+    private containsDynamicItems(): boolean {
+        if (this.hasDynamicItems === undefined) {
+            this.hasDynamicItems = this.items.some(
+                (item) => item.isDynamicPageNumber || item.inlineElement !== undefined,
+            );
+        }
+        return this.hasDynamicItems;
     }
 
     override measure(availableSpace: Size): SpacePlan {
@@ -123,16 +165,18 @@ export class TextBlock
         }
 
         const resolvedItems = this.items.map((item) => ({
+            item,
             text: item.getText(this.pageContext),
             style: item.style.applyFallback(this.inheritedTextStyle).resolve(),
         }));
 
+        const hasInlineElements = resolvedItems.some((r) => r.item.inlineElement !== undefined);
         const allText = resolvedItems.map((i) => i.text).join('');
-        if (allText.length === 0) {
+        if (!hasInlineElements && allText.length === 0) {
             return SpacePlan.empty();
         }
 
-        if (allText.trim().length === 0) {
+        if (!hasInlineElements && allText.trim().length === 0) {
             const newlineCount = (allText.match(/\n/g) ?? []).length;
             const lineCount = Math.max(1, newlineCount);
             const fallbackStyle =
@@ -192,11 +236,13 @@ export class TextBlock
         }
 
         const resolvedItems = this.items.map((item) => ({
+            item,
             text: item.getText(this.pageContext),
             style: item.style.applyFallback(this.inheritedTextStyle).resolve(),
         }));
+        const hasInlineElements = resolvedItems.some((r) => r.item.inlineElement !== undefined);
         const allText = resolvedItems.map((i) => i.text).join('');
-        if (allText.trim().length === 0) {
+        if (!hasInlineElements && allText.trim().length === 0) {
             this.isRendered = true;
             return;
         }
@@ -225,18 +271,28 @@ export class TextBlock
     resetState(): void {
         this.currentLineIndex = 0;
         this.isRendered = false;
-        if (this.containsDynamicPageNumbers()) {
+        if (this.containsDynamicItems()) {
             this.cachedWidth = -1;
             this.cachedLines = [];
         }
     }
 
+    getState(): { currentLineIndex: number; isRendered: boolean } {
+        return { currentLineIndex: this.currentLineIndex, isRendered: this.isRendered };
+    }
+
+    setState(state: unknown): void {
+        const s = state as { currentLineIndex: number; isRendered: boolean };
+        this.currentLineIndex = s.currentLineIndex;
+        this.isRendered = s.isRendered;
+    }
+
     private ensureLayout(
         maxWidth: number,
-        resolvedItems: Array<{ text: string; style: ResolvedTextStyle }>,
+        resolvedItems: Array<{ item: TextBlockItem; text: string; style: ResolvedTextStyle }>,
     ): void {
         if (
-            !this.containsDynamicPageNumbers() &&
+            !this.containsDynamicItems() &&
             Math.abs(this.cachedWidth - maxWidth) <= SIZE_EPSILON &&
             this.cachedLines.length > 0
         ) {
@@ -256,15 +312,37 @@ export class TextBlock
     }
 
     private splitIntoParagraphTokens(
-        resolvedItems: Array<{ text: string; style: ResolvedTextStyle }>,
+        resolvedItems: Array<{ item: TextBlockItem; text: string; style: ResolvedTextStyle }>,
     ): Token[][] {
         const paragraphs: Token[][] = [];
         let currentParagraph: Token[] = [];
 
-        for (const item of resolvedItems) {
-            const normalized = item.text.replace(/\r\n/g, '\n');
+        for (const entry of resolvedItems) {
+            const metrics = this.canvas.measureFontMetrics(entry.style);
+
+            if (entry.item.inlineElement) {
+                const measured = entry.item.inlineElement.measure(Size.Max);
+                const elAlign =
+                    entry.item.inlineAlignment ?? TextInjectedElementAlignment.AboveBaseline;
+                currentParagraph.push({
+                    text: '',
+                    isWhitespace: false,
+                    style: entry.style,
+                    width: measured.width,
+                    ascender:
+                        elAlign === TextInjectedElementAlignment.AboveBaseline
+                            ? Math.max(metrics.ascender, measured.height)
+                            : metrics.ascender,
+                    lineHeight: Math.max(metrics.lineHeight, measured.height),
+                    inlineElement: entry.item.inlineElement,
+                    inlineHeight: measured.height,
+                    inlineAlignment: elAlign,
+                });
+                continue;
+            }
+
+            const normalized = entry.text.replace(/\r\n/g, '\n');
             const parts = normalized.split('\n');
-            const metrics = this.canvas.measureFontMetrics(item.style);
 
             for (let p = 0; p < parts.length; p++) {
                 const segment = parts[p];
@@ -274,15 +352,14 @@ export class TextBlock
                         currentParagraph.push({
                             text: piece,
                             isWhitespace: /^\s+$/.test(piece),
-                            style: item.style,
-                            width: this.canvas.measureTextWidth(piece, item.style),
+                            style: entry.style,
+                            width: this.canvas.measureTextWidth(piece, entry.style),
                             ascender: metrics.ascender,
                             lineHeight: metrics.lineHeight,
                         });
                     }
                 }
 
-                // Every '\n' ends the current paragraph.
                 if (p < parts.length - 1) {
                     paragraphs.push(currentParagraph);
                     currentParagraph = [];
@@ -329,7 +406,6 @@ export class TextBlock
             let currentLineWidth = 0;
 
             const flushLine = (isParagraphEnd: boolean): void => {
-                // Trim trailing whitespace from wrapped lines so alignment is accurate.
                 while (
                     currentTokens.length > 0 &&
                     currentTokens[currentTokens.length - 1].isWhitespace
@@ -376,7 +452,6 @@ export class TextBlock
                 const lineLimit = getLineLimit();
 
                 if (token.isWhitespace) {
-                    // Skip leading wrap-induced whitespace only after line wraps, not on explicit paragraph start.
                     if (currentTokens.length === 0 && !isFirstLineOfParagraph) {
                         continue;
                     }
@@ -395,23 +470,23 @@ export class TextBlock
                     continue;
                 }
 
-                // Word doesn't fit on current line.
                 if (currentTokens.length > 0) {
                     flushLine(false);
                 }
 
                 const freshLimit = getLineLimit();
-                if (token.width <= freshLimit + SIZE_EPSILON) {
+                if (token.width <= freshLimit + SIZE_EPSILON || token.inlineElement) {
                     currentTokens.push(token);
                     currentLineWidth += token.width;
                     continue;
                 }
 
-                // Single word exceeds line width: break into character chunks.
                 const charChunks = this.splitWordToFit(token, freshLimit);
-                for (let c = 0; c < charChunks.length; c++) {
-                    const chunk = charChunks[c];
-                    if (currentLineWidth + chunk.width > getLineLimit() + SIZE_EPSILON && currentTokens.length > 0) {
+                for (const chunk of charChunks) {
+                    if (
+                        currentLineWidth + chunk.width > getLineLimit() + SIZE_EPSILON &&
+                        currentTokens.length > 0
+                    ) {
                         flushLine(false);
                     }
                     currentTokens.push(chunk);
@@ -479,28 +554,34 @@ export class TextBlock
 
         if (last.fragments.length > 0 && ellipsis.length > 0) {
             const lastFrag = last.fragments[last.fragments.length - 1];
-            const ellipsisWidth = this.canvas.measureTextWidth(ellipsis, lastFrag.style);
-            const otherWidth = last.fragments
-                .slice(0, -1)
-                .reduce((sum, f) => sum + f.width, 0);
-            const availableForLast = Math.max(0, maxWidth - last.indent - otherWidth - ellipsisWidth);
+            if (!lastFrag.inlineElement) {
+                const ellipsisWidth = this.canvas.measureTextWidth(ellipsis, lastFrag.style);
+                const otherWidth = last.fragments
+                    .slice(0, -1)
+                    .reduce((sum, f) => sum + f.width, 0);
+                const availableForLast = Math.max(
+                    0,
+                    maxWidth - last.indent - otherWidth - ellipsisWidth,
+                );
 
-            let trimmed = lastFrag.text;
-            while (
-                trimmed.length > 0 &&
-                this.canvas.measureTextWidth(trimmed, lastFrag.style) > availableForLast + SIZE_EPSILON
-            ) {
-                trimmed = trimmed.slice(0, -1);
+                let trimmed = lastFrag.text;
+                while (
+                    trimmed.length > 0 &&
+                    this.canvas.measureTextWidth(trimmed, lastFrag.style) >
+                        availableForLast + SIZE_EPSILON
+                ) {
+                    trimmed = trimmed.slice(0, -1);
+                }
+                const nextText = trimmed.trimEnd() + ellipsis;
+                const nextWidth = this.canvas.measureTextWidth(nextText, lastFrag.style);
+                last.fragments[last.fragments.length - 1] = {
+                    ...lastFrag,
+                    text: nextText,
+                    width: nextWidth,
+                    isWhitespace: false,
+                };
+                last.width = otherWidth + nextWidth;
             }
-            const nextText = trimmed.trimEnd() + ellipsis;
-            const nextWidth = this.canvas.measureTextWidth(nextText, lastFrag.style);
-            last.fragments[last.fragments.length - 1] = {
-                ...lastFrag,
-                text: nextText,
-                width: nextWidth,
-                isWhitespace: false,
-            };
-            last.width = otherWidth + nextWidth;
         }
         last.isParagraphEnd = true;
         return kept;
@@ -579,6 +660,24 @@ export class TextBlock
 
         let cursorX = startX;
         for (const fragment of line.fragments) {
+            if (fragment.inlineElement) {
+                const h = fragment.inlineHeight ?? line.lineHeight;
+                let elY = yOffset;
+                if (fragment.inlineAlignment === TextInjectedElementAlignment.AboveBaseline) {
+                    elY = yOffset + Math.max(0, line.maxAscender - h);
+                } else if (fragment.inlineAlignment === TextInjectedElementAlignment.Middle) {
+                    elY = yOffset + (line.lineHeight - h) / 2;
+                } else {
+                    elY = yOffset + Math.max(0, line.lineHeight - h);
+                }
+                const offset = new Position(cursorX, elY);
+                this.canvas.translate(offset);
+                fragment.inlineElement.draw(new Size(fragment.width, h));
+                this.canvas.translate(offset.reverse());
+                cursorX += fragment.width;
+                continue;
+            }
+
             if (fragment.isWhitespace && extraSpacePerGap > 0) {
                 cursorX += fragment.width + extraSpacePerGap;
                 continue;
@@ -612,6 +711,8 @@ function mergeAdjacentFragments(tokens: Token[]): LineFragment[] {
             prev &&
             !prev.isWhitespace &&
             !token.isWhitespace &&
+            !prev.inlineElement &&
+            !token.inlineElement &&
             prev.style === token.style
         ) {
             prev.text += token.text;
@@ -624,6 +725,9 @@ function mergeAdjacentFragments(tokens: Token[]): LineFragment[] {
                 ascender: token.ascender,
                 lineHeight: token.lineHeight,
                 isWhitespace: token.isWhitespace,
+                inlineElement: token.inlineElement,
+                inlineHeight: token.inlineHeight,
+                inlineAlignment: token.inlineAlignment,
             });
         }
     }
@@ -671,6 +775,11 @@ export class TextSpanDescriptor implements ITextSpanDescriptor {
         return this;
     }
 
+    wordSpacing(value: number): this {
+        this.span.style = this.span.style.wordSpacing(value);
+        return this;
+    }
+
     italic(value = true): this {
         this.span.style = this.span.style.italic(value);
         return this;
@@ -688,6 +797,36 @@ export class TextSpanDescriptor implements ITextSpanDescriptor {
 
     strikethrough(value = true): this {
         this.span.style = this.span.style.strikethrough(value);
+        return this;
+    }
+
+    overline(value = true): this {
+        this.span.style = this.span.style.overline(value);
+        return this;
+    }
+
+    decorationSolid(): this {
+        this.span.style = this.span.style.decorationSolid();
+        return this;
+    }
+
+    decorationDouble(): this {
+        this.span.style = this.span.style.decorationDouble();
+        return this;
+    }
+
+    decorationDotted(): this {
+        this.span.style = this.span.style.decorationDotted();
+        return this;
+    }
+
+    decorationDashed(): this {
+        this.span.style = this.span.style.decorationDashed();
+        return this;
+    }
+
+    decorationWavy(): this {
+        this.span.style = this.span.style.decorationWavy();
         return this;
     }
 
@@ -941,6 +1080,17 @@ export class TextDescriptor implements ITextDescriptor {
 
     hyperlink(text: string, url: string): ITextSpanDescriptor {
         return this.span(text).hyperlink(url);
+    }
+
+    element(
+        handler: (container: IContainer) => void,
+        alignment: TextInjectedElementAlignment = TextInjectedElementAlignment.AboveBaseline,
+    ): void {
+        const container = getElementFactories().createContainer();
+        handler(container);
+        const item = new TextBlockInlineElement(container, alignment);
+        this.applyBlockDefault(item);
+        this.textBlock.items.push(item);
     }
 
     private pageNumber(

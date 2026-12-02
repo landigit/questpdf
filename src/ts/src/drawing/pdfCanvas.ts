@@ -1,10 +1,18 @@
 import { Writable } from 'node:stream';
 import PDFDocument from 'pdfkit';
-import type { Color } from '../core/color.js';
+import SVGtoPDF from 'svg-to-pdfkit';
+import { Color } from '../core/color.js';
+import { Colors } from '../core/colors.js';
 import { FontManager } from '../core/fontManager.js';
-import type { DocumentMetadata, DocumentSettings } from '../core/metadata.js';
-import { DEFAULT_DOCUMENT_SETTINGS } from '../core/metadata.js';
-import { Position, type Size } from '../core/size.js';
+import {
+    type BoxShadowStyle,
+    DEFAULT_DOCUMENT_SETTINGS,
+    type DocumentMetadata,
+    type DocumentSettings,
+    PDFUA_Conformance,
+    TextDecorationStyle,
+} from '../core/metadata.js';
+import { Position, Size } from '../core/size.js';
 import type { ResolvedTextStyle } from '../core/textStyle.js';
 import type {
     FontMetrics,
@@ -17,6 +25,16 @@ interface InternalPdfFont {
     ascender?: number;
     descender?: number;
 }
+
+type SvgToPdfFn = (
+    doc: PDFKit.PDFDocument,
+    svg: string,
+    x?: number,
+    y?: number,
+    options?: Record<string, unknown>,
+) => void;
+
+const renderSvgToPdf = SVGtoPDF as unknown as SvgToPdfFn;
 
 function getPdfDocumentFont(doc: PDFKit.PDFDocument): InternalPdfFont {
     return ((doc as unknown as { _font?: InternalPdfFont })._font ?? {}) as InternalPdfFont;
@@ -60,11 +78,82 @@ function traceRoundedRectPath(
         .closePath();
 }
 
+function parseSvgNumericAttr(svg: string, attrName: string): number | null {
+    const match = svg.match(new RegExp(`<svg\\b[^>]*\\b${attrName}\\s*=\\s*["']\\s*([0-9.]+)(px|pt)?\\s*["']`, 'i'));
+    if (!match) return null;
+    const val = parseFloat(match[1]);
+    if (!Number.isFinite(val) || val <= 0) return null;
+    return match[2]?.toLowerCase() === 'px' ? val * 0.75 : val;
+}
+
+function parseSvgDimensions(svgContent: string): ImageDimensions {
+    const viewBoxMatch = svgContent.match(
+        /<svg\b[^>]*\bviewBox\s*=\s*["']\s*[-+0-9.]+\s+[-+0-9.]+\s+([0-9.]+)\s+([0-9.]+)\s*["']/i,
+    );
+    const widthAttr = parseSvgNumericAttr(svgContent, 'width');
+    const heightAttr = parseSvgNumericAttr(svgContent, 'height');
+    if (widthAttr && heightAttr) {
+        return { width: widthAttr, height: heightAttr };
+    }
+    if (viewBoxMatch) {
+        const vw = parseFloat(viewBoxMatch[1]);
+        const vh = parseFloat(viewBoxMatch[2]);
+        if (vw > 0 && vh > 0) {
+            if (widthAttr) return { width: widthAttr, height: widthAttr * (vh / vw) };
+            if (heightAttr) return { width: heightAttr * (vw / vh), height: heightAttr };
+            return { width: vw, height: vh };
+        }
+    }
+    return { width: 100, height: 100 };
+}
+
+function addGradientStops(
+    grad: PDFKit.PDFLinearGradient,
+    colors: readonly Color[],
+): void {
+    if (colors.length === 1) {
+        const hex = colors[0].toHexString(false);
+        grad.stop(0, hex, colors[0].alphaRatio);
+        grad.stop(1, hex, colors[0].alphaRatio);
+        return;
+    }
+    for (let i = 0; i < colors.length; i++) {
+        grad.stop(i / (colors.length - 1), colors[i].toHexString(false), colors[i].alphaRatio);
+    }
+}
+
+function buildLinearGradient(
+    doc: PDFKit.PDFDocument,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    angleDegrees: number,
+    colors: readonly Color[],
+): PDFKit.PDFLinearGradient {
+    const rad = (angleDegrees * Math.PI) / 180;
+    const ux = Math.cos(rad);
+    const uy = Math.sin(rad);
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    const halfSpan = (Math.abs(w * ux) + Math.abs(h * uy)) / 2;
+
+    const grad = doc.linearGradient(
+        cx - ux * halfSpan,
+        cy - uy * halfSpan,
+        cx + ux * halfSpan,
+        cy + uy * halfSpan,
+    );
+    addGradientStops(grad, colors);
+    return grad;
+}
+
 /**
  * Shared measurement & font-resolution logic backed by a PDFKit instance.
  */
 class PdfMetricsProvider {
     private readonly imageCache = new Map<string | Buffer, ImageDimensions>();
+    private readonly svgCache = new Map<string, ImageDimensions>();
     private readonly fontMetricsCache = new Map<string, FontMetrics>();
 
     constructor(protected readonly doc: PDFKit.PDFDocument) {}
@@ -94,6 +183,16 @@ class PdfMetricsProvider {
         return dims;
     }
 
+    measureSvg(svgContent: string): ImageDimensions {
+        const cached = this.svgCache.get(svgContent);
+        if (cached) {
+            return cached;
+        }
+        const dims = parseSvgDimensions(svgContent);
+        this.svgCache.set(svgContent, dims);
+        return dims;
+    }
+
     measureFontMetrics(style: ResolvedTextStyle): FontMetrics {
         const fontId = this.applyFont(style);
         const key = `${fontId}:${style.size}:${style.lineHeight}`;
@@ -120,23 +219,40 @@ class PdfMetricsProvider {
         }
         this.applyFont(style);
         const charSpacing = style.letterSpacing !== 0 ? style.letterSpacing * style.size : 0;
-        return this.doc.widthOfString(text, {
+        const baseWidth = this.doc.widthOfString(text, {
             characterSpacing: charSpacing,
         });
+        if (style.wordSpacing !== 0) {
+            const spaceCount = (text.match(/ /g) ?? []).length;
+            return baseWidth + spaceCount * style.wordSpacing * style.size;
+        }
+        return baseWidth;
     }
 }
 
 export class MeasureDrawingCanvas extends PdfMetricsProvider implements IDrawingCanvas {
+    createDiscardCanvas(): IDrawingCanvas {
+        return this;
+    }
     save(): void {}
     restore(): void {}
-    translate(_position: Position): void {}
+    translate(): void {}
+    scale(): void {}
+    rotate(): void {}
     clipRoundedRectangle(): void {}
     drawRectangle(): void {}
+    drawLinearGradientRectangle(): void {}
     drawStrokeRectangle(): void {}
     drawRoundedRectangle(): void {}
+    drawLinearGradientBorder(): void {}
+    drawShadow(): void {}
     drawLine(): void {}
     drawHyperlink(): void {}
+    registerSectionDestination(): void {}
+    drawSectionLink(): void {}
     drawImage(): void {}
+    drawSvg(): void {}
+    drawSvgPath(): void {}
     drawTextFragment(): void {}
 }
 
@@ -158,7 +274,6 @@ export class MeasureDocumentCanvas implements IDocumentCanvas {
             margin: 0,
             compress: false,
         });
-        // Drain emitted PDF bytes into a blackhole stream so PDFKit never stalls.
         this.doc.pipe(
             new Writable({
                 write(_chunk, _encoding, cb) {
@@ -181,6 +296,14 @@ export class MeasureDocumentCanvas implements IDocumentCanvas {
 }
 
 export class PdfDrawingCanvas extends PdfMetricsProvider implements IDrawingCanvas {
+    private readonly registeredDestinations = new Set<string>();
+    private discardCanvas?: MeasureDrawingCanvas;
+
+    createDiscardCanvas(): IDrawingCanvas {
+        this.discardCanvas ??= new MeasureDrawingCanvas(this.doc);
+        return this.discardCanvas;
+    }
+
     save(): void {
         this.doc.save();
     }
@@ -192,6 +315,18 @@ export class PdfDrawingCanvas extends PdfMetricsProvider implements IDrawingCanv
     translate(position: Position): void {
         if (position.x !== 0 || position.y !== 0) {
             this.doc.translate(position.x, position.y);
+        }
+    }
+
+    scale(scaleX: number, scaleY: number): void {
+        if (scaleX !== 1 || scaleY !== 1) {
+            this.doc.scale(scaleX, scaleY);
+        }
+    }
+
+    rotate(angleDegrees: number): void {
+        if (angleDegrees !== 0) {
+            this.doc.rotate(angleDegrees);
         }
     }
 
@@ -224,6 +359,41 @@ export class PdfDrawingCanvas extends PdfMetricsProvider implements IDrawingCanv
         this.doc.save();
         this.doc.fillColor(fillColor.toRgbTuple(), fillColor.alphaRatio);
         this.doc.rect(position.x, position.y, size.width, size.height).fill();
+        this.doc.restore();
+    }
+
+    drawLinearGradientRectangle(
+        position: Position,
+        size: Size,
+        angle: number,
+        colors: readonly Color[],
+        radii: readonly [number, number, number, number] = [0, 0, 0, 0],
+    ): void {
+        if (colors.length === 0 || size.width <= 0 || size.height <= 0) {
+            return;
+        }
+        this.doc.save();
+        const grad = buildLinearGradient(
+            this.doc,
+            position.x,
+            position.y,
+            size.width,
+            size.height,
+            angle,
+            colors,
+        );
+        traceRoundedRectPath(
+            this.doc,
+            position.x,
+            position.y,
+            size.width,
+            size.height,
+            radii[0],
+            radii[1],
+            radii[2],
+            radii[3],
+        );
+        this.doc.fill(grad);
         this.doc.restore();
     }
 
@@ -290,26 +460,125 @@ export class PdfDrawingCanvas extends PdfMetricsProvider implements IDrawingCanv
         this.doc.restore();
     }
 
+    drawLinearGradientBorder(
+        position: Position,
+        size: Size,
+        angle: number,
+        colors: readonly Color[],
+        radii: readonly [number, number, number, number],
+        strokeWidth: number,
+    ): void {
+        if (colors.length === 0 || strokeWidth <= 0 || size.width <= 0 || size.height <= 0) {
+            return;
+        }
+        this.doc.save();
+        const grad = buildLinearGradient(
+            this.doc,
+            position.x,
+            position.y,
+            size.width,
+            size.height,
+            angle,
+            colors,
+        );
+        traceRoundedRectPath(
+            this.doc,
+            position.x,
+            position.y,
+            size.width,
+            size.height,
+            radii[0],
+            radii[1],
+            radii[2],
+            radii[3],
+        );
+        this.doc.lineWidth(strokeWidth);
+        this.doc.stroke(grad);
+        this.doc.restore();
+    }
+
+    drawShadow(
+        position: Position,
+        size: Size,
+        shadow: BoxShadowStyle,
+        radii: readonly [number, number, number, number] = [0, 0, 0, 0],
+    ): void {
+        const color = shadow.color ?? Colors.Grey.Medium;
+        if (color.isTransparent || size.width <= 0 || size.height <= 0) {
+            return;
+        }
+        const offsetX = shadow.offsetX ?? 0;
+        const offsetY = shadow.offsetY ?? 0;
+        const spread = shadow.spread ?? 0;
+        const blur = Math.max(0, shadow.blur ?? 0);
+
+        const baseX = position.x + offsetX - spread;
+        const baseY = position.y + offsetY - spread;
+        const baseW = Math.max(0, size.width + spread * 2);
+        const baseH = Math.max(0, size.height + spread * 2);
+
+        if (blur <= 0.1) {
+            this.drawRoundedRectangle(
+                new Position(baseX, baseY),
+                new Size(baseW, baseH),
+                radii,
+                color,
+            );
+            return;
+        }
+
+        // shortcut: stepped concentric alpha layers instead of Skia Gaussian blur; upgrade to rasterized mask if pixel-exact blur is required.
+        const steps = 6;
+        for (let i = steps; i >= 1; i--) {
+            const frac = i / steps;
+            const expand = blur * frac;
+            const alpha = Math.max(1, Math.round((color.alpha / steps) * (1 - frac * 0.65)));
+            const layerColor = color.withAlpha(alpha);
+            this.doc.save();
+            traceRoundedRectPath(
+                this.doc,
+                baseX - expand,
+                baseY - expand,
+                baseW + expand * 2,
+                baseH + expand * 2,
+                radii[0] + expand,
+                radii[1] + expand,
+                radii[2] + expand,
+                radii[3] + expand,
+            );
+            this.doc.fillColor(layerColor.toRgbTuple(), layerColor.alphaRatio);
+            this.doc.fill();
+            this.doc.restore();
+        }
+    }
+
     drawLine(
         start: Position,
         end: Position,
         color: Color,
         thickness: number,
         dashPattern?: readonly number[],
+        gradientColors?: readonly Color[],
     ): void {
-        if (color.isTransparent || thickness <= 0) {
+        const hasGradient = gradientColors !== undefined && gradientColors.length > 0;
+        if ((!hasGradient && color.isTransparent) || thickness <= 0) {
             return;
         }
         this.doc.save();
-        this.doc.strokeColor(color.toRgbTuple(), color.alphaRatio);
         this.doc.lineWidth(thickness);
         if (dashPattern && dashPattern.length > 0) {
-            // PDFKit accepts [dash, space] tuples; normalize single or longer arrays safely.
             const dashLen = dashPattern[0];
             const spaceLen = dashPattern.length > 1 ? dashPattern[1] : dashLen;
             this.doc.dash(dashLen, { space: spaceLen });
         }
-        this.doc.moveTo(start.x, start.y).lineTo(end.x, end.y).stroke();
+        if (hasGradient) {
+            const grad = this.doc.linearGradient(start.x, start.y, end.x, end.y);
+            addGradientStops(grad, gradientColors);
+            this.doc.moveTo(start.x, start.y).lineTo(end.x, end.y).stroke(grad);
+        } else {
+            this.doc.strokeColor(color.toRgbTuple(), color.alphaRatio);
+            this.doc.moveTo(start.x, start.y).lineTo(end.x, end.y).stroke();
+        }
         this.doc.restore();
     }
 
@@ -320,6 +589,23 @@ export class PdfDrawingCanvas extends PdfMetricsProvider implements IDrawingCanv
         this.doc.link(position.x, position.y, size.width, size.height, url);
     }
 
+    registerSectionDestination(name: string): void {
+        if (!name || this.registeredDestinations.has(name)) {
+            return;
+        }
+        this.registeredDestinations.add(name);
+        (
+            this.doc as unknown as { addNamedDestination(dest: string): void }
+        ).addNamedDestination(name);
+    }
+
+    drawSectionLink(position: Position, size: Size, sectionName: string): void {
+        if (!sectionName || size.width <= 0 || size.height <= 0) {
+            return;
+        }
+        this.doc.goTo(position.x, position.y, size.width, size.height, sectionName);
+    }
+
     drawImage(source: Buffer | string, position: Position, size: Size): void {
         if (size.width <= 0 || size.height <= 0) {
             return;
@@ -328,6 +614,30 @@ export class PdfDrawingCanvas extends PdfMetricsProvider implements IDrawingCanv
             width: size.width,
             height: size.height,
         });
+    }
+
+    drawSvg(svgContent: string, position: Position, size: Size): void {
+        if (!svgContent || size.width <= 0 || size.height <= 0) {
+            return;
+        }
+        this.doc.save();
+        renderSvgToPdf(this.doc, svgContent, position.x, position.y, {
+            width: size.width,
+            height: size.height,
+            assumePt: true,
+            preserveAspectRatio: 'none',
+        });
+        this.doc.restore();
+    }
+
+    drawSvgPath(pathData: string, fillColor: Color): void {
+        if (!pathData || fillColor.isTransparent) {
+            return;
+        }
+        this.doc.save();
+        this.doc.fillColor(fillColor.toRgbTuple(), fillColor.alphaRatio);
+        this.doc.path(pathData).fill();
+        this.doc.restore();
     }
 
     drawTextFragment(
@@ -354,41 +664,101 @@ export class PdfDrawingCanvas extends PdfMetricsProvider implements IDrawingCanv
 
         this.applyFont(style);
         const charSpacing = style.letterSpacing !== 0 ? style.letterSpacing * style.size : 0;
+        const wordSpacing = style.wordSpacing !== 0 ? style.wordSpacing * style.size : 0;
 
         this.doc.save();
         this.doc.fillColor(style.color.toRgbTuple(), style.color.alphaRatio);
         this.doc.text(text, x, y, {
             lineBreak: false,
             characterSpacing: charSpacing,
+            wordSpacing,
         });
         this.doc.restore();
 
         const metrics = this.measureFontMetrics(style);
         const decoThickness = Math.max(0.5, (style.size / 14) * style.decorationThickness);
 
-        if (style.hasUnderline && renderedWidth > 0 && !style.decorationColor.isTransparent) {
-            const underlineY = y + metrics.ascender + Math.max(1.2, style.size * 0.1);
-            this.drawLine(
-                new Position(x, underlineY),
-                new Position(x + renderedWidth, underlineY),
-                style.decorationColor,
-                decoThickness,
-            );
-        }
-
-        if (style.hasStrikethrough && renderedWidth > 0 && !style.decorationColor.isTransparent) {
-            const strikeY = y + metrics.ascender * 0.65;
-            this.drawLine(
-                new Position(x, strikeY),
-                new Position(x + renderedWidth, strikeY),
-                style.decorationColor,
-                decoThickness,
-            );
+        if (renderedWidth > 0 && !style.decorationColor.isTransparent) {
+            if (style.hasUnderline) {
+                const underlineY = y + metrics.ascender + Math.max(1.2, style.size * 0.1);
+                this.drawStyledDecorationLine(
+                    x,
+                    underlineY,
+                    renderedWidth,
+                    style.decorationColor,
+                    decoThickness,
+                    style.decorationStyle,
+                );
+            }
+            if (style.hasStrikethrough) {
+                const strikeY = y + metrics.ascender * 0.65;
+                this.drawStyledDecorationLine(
+                    x,
+                    strikeY,
+                    renderedWidth,
+                    style.decorationColor,
+                    decoThickness,
+                    style.decorationStyle,
+                );
+            }
+            if (style.hasOverline) {
+                const overlineY = y + Math.max(0.5, decoThickness / 2);
+                this.drawStyledDecorationLine(
+                    x,
+                    overlineY,
+                    renderedWidth,
+                    style.decorationColor,
+                    decoThickness,
+                    style.decorationStyle,
+                );
+            }
         }
 
         if (style.hyperlink && renderedWidth > 0) {
             this.doc.link(x, y, renderedWidth, lineHeight, style.hyperlink);
         }
+    }
+
+    private drawStyledDecorationLine(
+        x: number,
+        y: number,
+        width: number,
+        color: Color,
+        thickness: number,
+        style: TextDecorationStyle,
+    ): void {
+        if (style === TextDecorationStyle.Double) {
+            this.drawLine(new Position(x, y - thickness), new Position(x + width, y - thickness), color, thickness);
+            this.drawLine(new Position(x, y + thickness), new Position(x + width, y + thickness), color, thickness);
+            return;
+        }
+        if (style === TextDecorationStyle.Dotted) {
+            this.drawLine(new Position(x, y), new Position(x + width, y), color, thickness, [thickness, thickness * 1.5]);
+            return;
+        }
+        if (style === TextDecorationStyle.Dashed) {
+            this.drawLine(new Position(x, y), new Position(x + width, y), color, thickness, [thickness * 3.5, thickness * 2]);
+            return;
+        }
+        if (style === TextDecorationStyle.Wavy) {
+            this.doc.save();
+            this.doc.strokeColor(color.toRgbTuple(), color.alphaRatio).lineWidth(thickness);
+            const step = Math.max(2, thickness * 2.5);
+            const amp = Math.max(0.8, thickness * 1.2);
+            this.doc.moveTo(x, y);
+            let cur = 0;
+            let sign = 1;
+            while (cur < width) {
+                const next = Math.min(width, cur + step);
+                this.doc.quadraticCurveTo(x + (cur + next) / 2, y + amp * sign, x + next, y);
+                cur = next;
+                sign *= -1;
+            }
+            this.doc.stroke();
+            this.doc.restore();
+            return;
+        }
+        this.drawLine(new Position(x, y), new Position(x + width, y), color, thickness);
     }
 }
 
@@ -413,11 +783,15 @@ export class PdfDocumentCanvas implements IDocumentCanvas {
         if (metadata.creationDate) info.CreationDate = metadata.creationDate;
         if (metadata.modifiedDate) info.ModDate = metadata.modifiedDate;
 
+        const isPdfUa = mergedSettings.pdfuaConformance !== PDFUA_Conformance.None;
         this.doc = new PDFDocument({
             autoFirstPage: false,
             margin: 0,
             compress: mergedSettings.compressDocument,
             pdfVersion: mergedSettings.pdfVersion,
+            tagged: isPdfUa,
+            lang: metadata.language,
+            displayTitle: Boolean(metadata.title),
             info,
         });
         this.doc.pipe(outputStream);

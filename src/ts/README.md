@@ -4,14 +4,15 @@ A pure TypeScript fluent PDF layout engine inspired by **QuestPDF**, built on to
 
 ## Features
 
-- **QuestPDF-style Fluent API**: `Document.create`, `page`, `header`, `content`, `footer`, `background`, `foreground`, `column`, `row`, `table`, `layers`, `decoration`.
+- **QuestPDF-style Fluent API**: `Document.create`, `Document.merge`, `DocumentOperation`, `page`, `header`/`repeatingHeader`, `content`, `footer`/`repeatingFooter`, `background`/`backgroundLayer`, `foreground`/`foregroundLayer`, `column`, `row`, `table`, `layers`, `decoration`, `inlined`, `multiColumn` (with `balanceHeight` and `spacer`), and `grid`.
 - **Two-pass layout & pagination engine**:
   - Multi-page `Table` splitting with repeating `table.header(...)` and `table.footer(...)`, `columnSpan`, `rowSpan`, auto-placement, and `extendLastCellsToTableBottom()`.
-  - Multi-page `Column`, `Row` (`relativeItem`, `constantItem`, `autoItem`, `spacing`), and long multi-span `TextBlock` splitting.
-  - Flow controls: `showOnce()`, `skipOnce()`, `showEntire()`, `showIf()`, `ensureSpace()`, `pageBreak()`, `section()`.
-- **Rich styling**: `Colors` Material palette, `Color.fromHex()`, `PageSizes` (`A4`, `Letter`, `.landscape()`, `.portrait()`), `Unit` conversions (`Point`, `Millimetre`, `Centimetre`, `Inch`, etc.), `padding*`, `border*`, `cornerRadius*`, `background`, `lineHorizontal`/`lineVertical` (solid or dashed), `image` (`fitWidth`, `fitHeight`, `fitArea`, `fitUnproportionally`), `hyperlink`.
-- **Dynamic page numbers**: `currentPageNumber()`, `totalPages()`, and section page numbers via two-pass measurement.
-- **Bundled Lato typography**: Includes the Lato TTF weights (Thin through Black + Italic, licensed under SIL Open Font License 1.1 in `assets/fonts/lato/OFL.txt`) plus custom TTF/OTF registration via `FontManager.registerFont(...)`.
+  - Multi-page `Column`, `Row` (`relativeItem`, `constantItem`, `autoItem`, `spacing`), `Inlined`, `MultiColumn`, `Dynamic` (`IDynamicComponent`), `Lazy`, and long multi-span `TextBlock` splitting with inline `text.element(...)`.
+  - Flow controls: `showOnce()`/`showOnlyFirstOccurrence()`, `skipOnce()`/`skipFirstOccurrence()`, `showEntire()`, `showIf()`, `ensureSpace()`, `keepTogether()`/`preventPageBreak()`, `stopPaging()`, `pageBreak()`, `section()`, `sectionLink()`, `debugArea()`.
+- **Transforms & Visual Styling**: `scale*`, `scaleToFit()`, `flipHorizontal()`/`flipVertical()`/`flipOver()`, `rotate()`, `rotateLayoutClockwise()`/`rotateLayoutCounterclockwise()`, `translate*`, `unconstrained()`, `zIndex()`, `svg()`/`svgPath()`, dynamic `image(ctx => ...)`/`svg(ctx => ...)`, `backgroundLinearGradient()`, `borderLinearGradient()`, `lineLinearGradient()`, `shadow()`, plus `overline()`, `wordSpacing()`, and `decorationSolid/Double/Dotted/Dashed/Wavy()`.
+- **PDF Operations & Standards**: `DocumentOperation` (`takePages`, `mergeFile`/`mergeBuffer`, `overlayFile`/`underlayFile`, `addAttachment` with ZUGFeRD/Factur-X `AFRelationship`, `extendMetadata` XMP packet merging, `convertToPdfA` (`1B`/`2B`/`2U`/`3B`/`3U`), `encrypt` (RC4-40/128, AES-128/256), `decrypt`) and `Document.merge()` (`useContinuousPageNumbers()`, `useOriginalPageNumbers()`).
+- **Dynamic page numbers & Typography**: `currentPageNumber()`, `totalPages()`, section page numbers, and bundled Lato TTF fonts plus custom TTF/OTF registration via `FontManager.registerFont(...)`.
+- **Pure-JS Scope Note**: Skia raster/SVG document image export (`GenerateImages`, `GenerateSvg`), full PDF/UA structural accessibility validation, and native HarfBuzz BiDi/RTL glyph shaping remain out of scope without native C++ bindings.
 
 ## Installation
 

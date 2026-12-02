@@ -5,13 +5,19 @@ export { DocumentComposeError, DocumentLayoutError } from './core/errors.js';
 export { FontManager, FontWeight, type FontRegistrationOptions } from './core/fontManager.js';
 export {
     AspectRatioOption,
+    type BoxShadowStyle,
     ContentDirection,
     DEFAULT_DOCUMENT_SETTINGS,
     type DocumentMetadata,
     type DocumentSettings,
     HorizontalAlignment,
     ImageScaling,
+    InlinedAlignment,
+    PDFA_Conformance,
+    PDFUA_Conformance,
+    TextDecorationStyle,
     TextHorizontalAlignment,
+    TextInjectedElementAlignment,
     VerticalAlignment,
 } from './core/metadata.js';
 export type { DocumentLocation, IPageContext } from './core/pageContext.js';
@@ -29,37 +35,59 @@ export { Unit, toPoints } from './core/unit.js';
 
 // Elements & Fluent interfaces
 export {
-    Container,
-    FluentContainer,
-    PaddingElement,
-    ConstrainedElement,
     AlignmentElement,
-    ExtendElement,
-    StyledBoxElement,
+    ConstrainedElement,
+    Container,
+    DebugAreaElement,
     DefaultTextStyleElement,
-    ShowOnceElement,
-    SkipOnceElement,
+    DynamicHostElement,
+    EnsureSpaceElement,
+    ExtendElement,
+    FluentContainer,
+    HyperlinkElement,
+    KeepTogetherElement,
+    LazyElement,
+    OffsetElement,
+    PaddingElement,
+    PageBreakElement,
+    RepeatContentElement,
+    RotateElement,
+    RotateLayoutElement,
+    ScaleElement,
+    ScaleToFitElement,
+    SectionElement,
+    SectionLinkElement,
     ShowEntireElement,
     ShowIfElement,
-    EnsureSpaceElement,
-    PageBreakElement,
-    HyperlinkElement,
-    SectionElement,
-    RepeatContentElement,
+    ShowOnceElement,
+    ShrinkElement,
+    SkipOnceElement,
+    StopPagingElement,
+    StyledBoxElement,
     TableCellElement,
+    UnconstrainedElement,
+    ZIndexElement,
 } from './elements/containers.js';
 export {
     BaseContainer,
+    type DynamicComponentComposeResult,
+    type DynamicContext,
+    type DynamicImageContext,
     Element,
     Empty,
     type IColumnDescriptor,
     type IComponent,
     type IContainer,
     type IDecorationDescriptor,
+    type IDynamicComponent,
+    type IGridDescriptor,
     type IImageDescriptor,
+    type IInlinedDescriptor,
     type ILayersDescriptor,
     type ILineDescriptor,
+    type IMultiColumnDescriptor,
     type IRowDescriptor,
+    type ISvgDescriptor,
     type ITableCellContainer,
     type ITableCellDescriptor,
     type ITableColumnsDefinitionDescriptor,
@@ -71,9 +99,16 @@ export {
     type PageNumberFormatter,
     type ShowIfContext,
 } from './elements/element.js';
+export { GridAlignment, InlinedElement, MultiColumnElement } from './elements/layout.js';
 export { PageComponent, PageDescriptor } from './elements/page.js';
 
-// Document entry point & helpers
-export { Document } from './fluent/document.js';
+// Document entry point, merging, operations & helpers
+export { Document, MergedDocument } from './fluent/document.js';
+export {
+    type DocumentAttachment,
+    DocumentAttachmentRelationship,
+    DocumentOperation,
+    type DocumentOperationEncryptionOptions,
+} from './fluent/documentOperation.js';
 export { DocumentGenerator, type IDocument, type IDocumentContainer } from './drawing/generator.js';
 export { Placeholders } from './helpers/placeholders.js';

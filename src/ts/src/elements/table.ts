@@ -51,7 +51,7 @@ export function planTableCellPositions(columnsCount: number, cells: ITableCellEl
     };
 
     for (const cell of cells) {
-        cell.zIndex = zIndex++;
+        cell.zIndexValue = zIndex++;
 
         if (cell.columnIndex === 0 && cell.rowIndex === 0) {
             if (cell.columnSpanCount > columnsCount) {
@@ -182,7 +182,7 @@ export class TableElement extends Element implements IStateful, IContentDirectio
         this.cells.sort((a, b) => {
             if (a.rowIndex !== b.rowIndex) return a.rowIndex - b.rowIndex;
             if (a.columnIndex !== b.columnIndex) return a.columnIndex - b.columnIndex;
-            return a.zIndex - b.zIndex;
+            return a.zIndexValue - b.zIndexValue;
         });
 
         this.buildCache();
@@ -216,7 +216,7 @@ export class TableElement extends Element implements IStateful, IContentDirectio
                 rowCells.sort((a, b) => {
                     if (a.columnIndex !== b.columnIndex) return a.columnIndex - b.columnIndex;
                     if (a.rowIndex !== b.rowIndex) return a.rowIndex - b.rowIndex;
-                    return a.zIndex - b.zIndex;
+                    return a.zIndexValue - b.zIndexValue;
                 });
             }
         }
@@ -273,7 +273,7 @@ export class TableElement extends Element implements IStateful, IContentDirectio
 
         this.updateColumnsWidth(availableSpace.width);
         const commands = this.planLayout(availableSpace);
-        commands.sort((a, b) => a.cell.zIndex - b.cell.zIndex);
+        commands.sort((a, b) => a.cell.zIndexValue - b.cell.zIndexValue);
 
         const dir = this.contentDirection ?? ContentDirection.LeftToRight;
 
@@ -480,6 +480,21 @@ export class TableElement extends Element implements IStateful, IContentDirectio
             cell.isFullyRendered = false;
         }
         this.currentRow = 1;
+    }
+
+    getState(): { currentRow: number; cells: boolean[] } {
+        return {
+            currentRow: this.currentRow,
+            cells: this.cells.map((c) => c.isFullyRendered),
+        };
+    }
+
+    setState(state: unknown): void {
+        const s = state as { currentRow: number; cells: boolean[] };
+        this.currentRow = s.currentRow;
+        for (let i = 0; i < this.cells.length; i++) {
+            this.cells[i].isFullyRendered = s.cells[i];
+        }
     }
 }
 

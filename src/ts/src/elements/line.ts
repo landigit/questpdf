@@ -14,6 +14,7 @@ export class LineElement extends Element implements IStateful {
     color: Color = Colors.Black;
     thickness = 1;
     dashPattern: number[] = [];
+    gradientColors: Color[] = [];
 
     private isRendered = false;
 
@@ -55,7 +56,14 @@ export class LineElement extends Element implements IStateful {
                 : new Position(0, this.thickness / 2);
 
         this.canvas.translate(offset);
-        this.canvas.drawLine(start, end, this.color, this.thickness, this.dashPattern);
+        this.canvas.drawLine(
+            start,
+            end,
+            this.color,
+            this.thickness,
+            this.dashPattern,
+            this.gradientColors,
+        );
         this.canvas.translate(offset.reverse());
 
         this.isRendered = true;
@@ -63,6 +71,14 @@ export class LineElement extends Element implements IStateful {
 
     resetState(): void {
         this.isRendered = false;
+    }
+
+    getState(): boolean {
+        return this.isRendered;
+    }
+
+    setState(state: unknown): void {
+        this.isRendered = Boolean(state);
     }
 }
 
@@ -79,6 +95,14 @@ export class LineDescriptor implements ILineDescriptor {
             throw new RangeError('Line dash pattern must contain positive finite numbers.');
         }
         this.lineElement.dashPattern = [...pattern];
+        return this;
+    }
+
+    lineLinearGradient(colors: ColorInput[]): this {
+        if (colors.length === 0) {
+            throw new RangeError('Line linear gradient colors cannot be empty.');
+        }
+        this.lineElement.gradientColors = colors.map((c) => Color.parse(c));
         return this;
     }
 }
