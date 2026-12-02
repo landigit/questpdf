@@ -2,7 +2,8 @@
 export { Color, type ColorInput } from './core/color.js';
 export { Colors } from './core/colors.js';
 export { DocumentComposeError, DocumentLayoutError } from './core/errors.js';
-export { FontManager, FontWeight, type FontRegistrationOptions } from './core/fontManager.js';
+export { FontFeatures } from './core/fontFeatures.js';
+export { FontManager, Fonts, FontWeight, type FontRegistrationOptions } from './core/fontManager.js';
 export {
     AspectRatioOption,
     type BoxShadowStyle,
@@ -11,6 +12,7 @@ export {
     type DocumentMetadata,
     type DocumentSettings,
     HorizontalAlignment,
+    ImageCompressionQuality,
     ImageScaling,
     InlinedAlignment,
     PDFA_Conformance,
@@ -20,7 +22,7 @@ export {
     TextInjectedElementAlignment,
     VerticalAlignment,
 } from './core/metadata.js';
-export type { DocumentLocation, IPageContext } from './core/pageContext.js';
+export type { DocumentLocation, IPageContext, PageElementLocation } from './core/pageContext.js';
 export { PageSize, PageSizes } from './core/pageSizes.js';
 export { Position, SIZE_EPSILON, SIZE_INFINITY, Size } from './core/size.js';
 export { SpacePlan, SpacePlanType } from './core/spacePlan.js';
@@ -36,11 +38,14 @@ export { Unit, toPoints } from './core/unit.js';
 // Elements & Fluent interfaces
 export {
     AlignmentElement,
+    ArtifactTagElement,
     ConstrainedElement,
     Container,
     DebugAreaElement,
+    DebugPointerElement,
     DefaultTextStyleElement,
     DynamicHostElement,
+    ElementPositionLocatorElement,
     EnsureSpaceElement,
     ExtendElement,
     FluentContainer,
@@ -57,6 +62,7 @@ export {
     ScaleToFitElement,
     SectionElement,
     SectionLinkElement,
+    SemanticTagElement,
     ShowEntireElement,
     ShowIfElement,
     ShowOnceElement,
@@ -80,6 +86,7 @@ export {
     type IContainer,
     type IDecorationDescriptor,
     type IDynamicComponent,
+    type IDynamicImageDescriptor,
     type IGridDescriptor,
     type IImageDescriptor,
     type IInlinedDescriptor,
@@ -99,6 +106,7 @@ export {
     type PageNumberFormatter,
     type ShowIfContext,
 } from './elements/element.js';
+export { DynamicImageDescriptor } from './elements/image.js';
 export { GridAlignment, InlinedElement, MultiColumnElement } from './elements/layout.js';
 export { PageComponent, PageDescriptor } from './elements/page.js';
 

@@ -35,6 +35,7 @@ export interface TextStyleValues {
     decorationThickness?: number;
     direction?: TextDirection;
     hyperlink?: string;
+    fontFeatures?: Readonly<Record<string, boolean>>;
 }
 
 export interface ResolvedTextStyle {
@@ -58,6 +59,7 @@ export interface ResolvedTextStyle {
     decorationThickness: number;
     direction: TextDirection;
     hyperlink?: string;
+    fontFeatures: string[];
 }
 
 /**
@@ -227,6 +229,10 @@ export class TextStyle {
         return this.weight(FontWeight.Black);
     }
 
+    extraBlack(): TextStyle {
+        return this.weight(FontWeight.ExtraBlack);
+    }
+
     subscript(): TextStyle {
         return this.cloneWith({ fontPosition: FontPosition.Subscript });
     }
@@ -237,6 +243,36 @@ export class TextStyle {
 
     normalPosition(): TextStyle {
         return this.cloneWith({ fontPosition: FontPosition.Normal });
+    }
+
+    directionAuto(): TextStyle {
+        return this.cloneWith({ direction: TextDirection.Auto });
+    }
+
+    directionFromLeftToRight(): TextStyle {
+        return this.cloneWith({ direction: TextDirection.LeftToRight });
+    }
+
+    directionFromRightToLeft(): TextStyle {
+        return this.cloneWith({ direction: TextDirection.RightToLeft });
+    }
+
+    enableFontFeature(featureName: string): TextStyle {
+        return this.cloneWith({
+            fontFeatures: { ...(this.values.fontFeatures ?? {}), [featureName]: true },
+        });
+    }
+
+    disableFontFeature(featureName: string): TextStyle {
+        return this.cloneWith({
+            fontFeatures: { ...(this.values.fontFeatures ?? {}), [featureName]: false },
+        });
+    }
+
+    fallback(styleOrUpdater: TextStyle | ((style: TextStyle) => TextStyle) = TextStyle.Default): TextStyle {
+        const fb =
+            typeof styleOrUpdater === 'function' ? styleOrUpdater(TextStyle.Default) : styleOrUpdater;
+        return this.applyFallback(fb);
     }
 
     hyperlink(url: string): TextStyle {
@@ -269,6 +305,10 @@ export class TextStyle {
             decorationThickness: a.decorationThickness ?? b.decorationThickness,
             direction: a.direction ?? b.direction,
             hyperlink: a.hyperlink ?? b.hyperlink,
+            fontFeatures:
+                a.fontFeatures || b.fontFeatures
+                    ? { ...(b.fontFeatures ?? {}), ...(a.fontFeatures ?? {}) }
+                    : undefined,
         });
     }
 
@@ -278,6 +318,9 @@ export class TextStyle {
         const position = merged.fontPosition ?? FontPosition.Normal;
         const effectiveSize =
             position === FontPosition.Normal ? baseSize : Math.max(1, baseSize * 0.65);
+        const fontFeatures = Object.entries(merged.fontFeatures ?? {})
+            .filter(([, enabled]) => enabled)
+            .map(([tag]) => tag);
 
         return {
             color: merged.color ?? Colors.Black,
@@ -300,6 +343,7 @@ export class TextStyle {
             decorationThickness: merged.decorationThickness ?? 1,
             direction: merged.direction ?? TextDirection.Auto,
             hyperlink: merged.hyperlink,
+            fontFeatures,
         };
     }
 }

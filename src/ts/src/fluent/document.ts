@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { PDFDocument } from '@cantoo/pdf-lib';
@@ -49,6 +51,24 @@ function writeBufferToFile(filePath: string, buffer: Buffer): void {
         fs.mkdirSync(dir, { recursive: true });
     }
     fs.writeFileSync(filePath, buffer);
+}
+
+function previewPdfBuffer(buffer: Buffer): string {
+    const filePath = path.join(os.tmpdir(), `questpdf-preview-${Date.now()}.pdf`);
+    writeBufferToFile(filePath, buffer);
+    const cmd =
+        process.platform === 'win32'
+            ? { file: 'cmd', args: ['/c', 'start', '', filePath] }
+            : process.platform === 'darwin'
+              ? { file: 'open', args: [filePath] }
+              : { file: 'xdg-open', args: [filePath] };
+    try {
+        const child = spawn(cmd.file, cmd.args, { detached: true, stdio: 'ignore' });
+        child.unref();
+    } catch {
+        // Ignore headless environments without an external viewer launcher.
+    }
+    return filePath;
 }
 
 /**
@@ -138,6 +158,10 @@ export class MergedDocument {
             stream.once('error', reject);
             stream.end(buffer, resolve);
         });
+    }
+
+    async generatePdfAndShow(): Promise<void> {
+        previewPdfBuffer(await this.generatePdfBuffer());
     }
 }
 
@@ -258,5 +282,9 @@ export class Document implements IDocument {
                 reject(error);
             }
         });
+    }
+
+    async generatePdfAndShow(): Promise<void> {
+        previewPdfBuffer(await this.generatePdfBuffer());
     }
 }

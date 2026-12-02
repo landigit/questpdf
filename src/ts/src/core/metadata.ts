@@ -56,6 +56,15 @@ export enum ImageScaling {
     FitUnproportionally = 'FitUnproportionally',
 }
 
+export enum ImageCompressionQuality {
+    VeryLow = 'VeryLow',
+    Low = 'Low',
+    Medium = 'Medium',
+    High = 'High',
+    VeryHigh = 'VeryHigh',
+    Best = 'Best',
+}
+
 export enum AspectRatioOption {
     FitWidth = 'FitWidth',
     FitHeight = 'FitHeight',
@@ -102,6 +111,8 @@ export interface DocumentSettings {
     pdfVersion?: '1.3' | '1.4' | '1.5' | '1.6' | '1.7';
     pdfaConformance?: PDFA_Conformance;
     pdfuaConformance?: PDFUA_Conformance;
+    imageCompressionQuality?: ImageCompressionQuality;
+    imageRasterDpi?: number;
 }
 
 export const DEFAULT_DOCUMENT_SETTINGS: Required<DocumentSettings> = {
@@ -110,4 +121,6 @@ export const DEFAULT_DOCUMENT_SETTINGS: Required<DocumentSettings> = {
     pdfVersion: '1.7',
     pdfaConformance: PDFA_Conformance.None,
     pdfuaConformance: PDFUA_Conformance.None,
+    imageCompressionQuality: ImageCompressionQuality.High,
+    imageRasterDpi: 288,
 };

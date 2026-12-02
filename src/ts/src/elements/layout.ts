@@ -967,6 +967,9 @@ export class MultiColumnElement extends Element implements IContentDirectionAwar
         if (availableSpace.isNegative()) {
             return SpacePlan.wrap('The available space is negative.');
         }
+        if (this.contentContainer.measure(Size.Max).type === SpacePlanType.Empty) {
+            return SpacePlan.empty();
+        }
 
         const columnWidth = this.getColumnWidth(availableSpace.width);
         if (columnWidth <= SIZE_EPSILON) {

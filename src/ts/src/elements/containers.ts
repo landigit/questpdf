@@ -6,6 +6,7 @@ import {
     type BoxShadowStyle,
     ContentDirection,
     HorizontalAlignment,
+    ImageScaling,
     VerticalAlignment,
 } from '../core/metadata.js';
 import type { IPageContext } from '../core/pageContext.js';
@@ -25,6 +26,7 @@ import {
     type IContentDirectionAware,
     type IDecorationDescriptor,
     type IDynamicComponent,
+    type IDynamicImageDescriptor,
     type IGridDescriptor,
     type IImageDescriptor,
     type IInlinedDescriptor,
@@ -56,6 +58,7 @@ import {
 import {
     AspectRatioElement,
     AutoAspectRatioMedia,
+    DynamicImageDescriptor,
     DynamicMediaElement,
     ImageElement,
     MediaAspectRatioDescriptor,
@@ -73,7 +76,7 @@ import {
 } from './layout.js';
 import { LineDescriptor, LineElement, LineType } from './line.js';
 import { TableDescriptor } from './table.js';
-import { TextBlockDescriptor, TextDescriptor } from './text.js';
+import { TextBlock, TextBlockDescriptor, TextDescriptor } from './text.js';
 
 export abstract class FluentContainer extends BaseContainer implements IContainer {
     element<T extends Element>(child: T): T {
@@ -417,21 +420,44 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         return ext;
     }
 
+    private applyShrink(horizontal?: boolean, vertical?: boolean): IContainer {
+        const el = this instanceof ShrinkElement ? this : this.element(new ShrinkElement());
+        if (horizontal !== undefined) el.shrinkHorizontalFlag = horizontal;
+        if (vertical !== undefined) el.shrinkVerticalFlag = vertical;
+        return el;
+    }
+
     shrink(): IContainer {
-        return this.element(new ShrinkElement());
+        return this.applyShrink(true, true);
+    }
+
+    shrinkVertical(): IContainer {
+        return this.applyShrink(undefined, true);
+    }
+
+    shrinkHorizontal(): IContainer {
+        return this.applyShrink(true, undefined);
+    }
+
+    box(): IContainer {
+        return this.shrink();
+    }
+
+    minimalBox(): IContainer {
+        return this.shrink();
     }
 
     unconstrained(): IContainer {
         return this.element(new UnconstrainedElement());
     }
 
-    aspectRatio(ratio: number): IContainer {
+    aspectRatio(ratio: number, option: AspectRatioOption = AspectRatioOption.FitArea): IContainer {
         if (ratio <= 0) {
             throw new RangeError('Aspect ratio must be greater than zero.');
         }
         const el = new AspectRatioElement();
         el.ratio = ratio;
-        el.option = AspectRatioOption.FitArea;
+        el.option = option;
         const container = new Container();
         el.child = container;
         this.element(el);
@@ -520,8 +546,8 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
 
     private applyOffset(x: number, y: number): IContainer {
         const el = this instanceof OffsetElement ? this : this.element(new OffsetElement());
-        el.offsetX += x;
-        el.offsetY += y;
+        el.offsetXValue += x;
+        el.offsetYValue += y;
         return el;
     }
 
@@ -537,6 +563,14 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         return this.applyOffset(0, toPoints(value, unit));
     }
 
+    offsetX(value: number, unit: Unit = Unit.Point): IContainer {
+        return this.translateX(value, unit);
+    }
+
+    offsetY(value: number, unit: Unit = Unit.Point): IContainer {
+        return this.translateY(value, unit);
+    }
+
     zIndex(depth: number): IContainer {
         if (!Number.isFinite(depth)) {
             throw new RangeError('zIndex depth must be a finite number.');
@@ -548,6 +582,10 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         const el = this instanceof ZIndexElement ? this : this.element(new ZIndexElement());
         el.zIndexDepth = depth;
         return el;
+    }
+
+    container(): IContainer {
+        return this.element(new Container());
     }
 
     // --- Alignment ---
@@ -663,14 +701,26 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         this.element(new PageBreakElement());
     }
 
+    externalLink(url: string): IContainer {
+        return this.hyperlink(url);
+    }
+
     hyperlink(url: string): IContainer {
         const node = new HyperlinkElement(url);
         return this.element(node);
     }
 
+    location(name: string): IContainer {
+        return this.section(name);
+    }
+
     section(name: string): IContainer {
         const node = new SectionElement(name);
         return this.element(node);
+    }
+
+    internalLink(name: string): IContainer {
+        return this.sectionLink(name);
     }
 
     sectionLink(sectionName: string): IContainer {
@@ -689,11 +739,19 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
     }
 
     lazy(handler: (container: IContainer) => void): void {
-        this.element(new LazyElement(handler));
+        this.element(new LazyElement(handler, false));
+    }
+
+    lazyWithCache(handler: (container: IContainer) => void): void {
+        this.element(new LazyElement(handler, true));
     }
 
     dynamic<TState = unknown>(component: IDynamicComponent<TState>): void {
         this.element(new DynamicHostElement(component));
+    }
+
+    captureContentPosition(id: string): IContainer {
+        return this.element(new ElementPositionLocatorElement(id));
     }
 
     debugArea(text?: string, color?: ColorInput): IContainer {
@@ -701,12 +759,164 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         return this.element(new DebugAreaElement(text, parsedColor));
     }
 
+    debugPointer(label: string): IContainer {
+        return this.element(new DebugPointerElement(label));
+    }
+
+    // --- Semantic PDF/UA Tagging ---
+
+    private applySemanticTag(tagType: string, alt?: string, lang?: string): IContainer {
+        return this.element(new SemanticTagElement(tagType, alt, lang));
+    }
+
+    semanticIgnore(): IContainer {
+        return this.element(new ArtifactTagElement());
+    }
+
+    semanticArticle(): IContainer {
+        return this.applySemanticTag('Art');
+    }
+
+    semanticSection(): IContainer {
+        return this.applySemanticTag('Sect');
+    }
+
+    semanticDivision(): IContainer {
+        return this.applySemanticTag('Div');
+    }
+
+    semanticBlockQuotation(): IContainer {
+        return this.applySemanticTag('BlockQuote');
+    }
+
+    semanticCaption(): IContainer {
+        return this.applySemanticTag('Caption');
+    }
+
+    semanticIndex(): IContainer {
+        return this.applySemanticTag('Index');
+    }
+
+    semanticLanguage(language: string): IContainer {
+        return this.applySemanticTag('NonStruct', undefined, language);
+    }
+
+    semanticTableOfContents(): IContainer {
+        return this.applySemanticTag('TOC');
+    }
+
+    semanticTableOfContentsItem(): IContainer {
+        return this.applySemanticTag('TOCI');
+    }
+
+    semanticHeading1(): IContainer {
+        return this.applySemanticTag('H1');
+    }
+
+    semanticHeading2(): IContainer {
+        return this.applySemanticTag('H2');
+    }
+
+    semanticHeading3(): IContainer {
+        return this.applySemanticTag('H3');
+    }
+
+    semanticHeading4(): IContainer {
+        return this.applySemanticTag('H4');
+    }
+
+    semanticHeading5(): IContainer {
+        return this.applySemanticTag('H5');
+    }
+
+    semanticHeading6(): IContainer {
+        return this.applySemanticTag('H6');
+    }
+
+    semanticHeader1(): IContainer {
+        return this.semanticHeading1();
+    }
+
+    semanticHeader2(): IContainer {
+        return this.semanticHeading2();
+    }
+
+    semanticHeader3(): IContainer {
+        return this.semanticHeading3();
+    }
+
+    semanticHeader4(): IContainer {
+        return this.semanticHeading4();
+    }
+
+    semanticHeader5(): IContainer {
+        return this.semanticHeading5();
+    }
+
+    semanticHeader6(): IContainer {
+        return this.semanticHeading6();
+    }
+
+    semanticParagraph(): IContainer {
+        return this.applySemanticTag('P');
+    }
+
+    semanticList(): IContainer {
+        return this.applySemanticTag('L');
+    }
+
+    semanticListItem(): IContainer {
+        return this.applySemanticTag('LI');
+    }
+
+    semanticListLabel(): IContainer {
+        return this.applySemanticTag('Lbl');
+    }
+
+    semanticListItemBody(): IContainer {
+        return this.applySemanticTag('LBody');
+    }
+
+    semanticTable(): IContainer {
+        return this.applySemanticTag('Table');
+    }
+
+    semanticSpan(alternativeText?: string): IContainer {
+        return this.applySemanticTag('Span', alternativeText);
+    }
+
+    semanticQuote(): IContainer {
+        return this.applySemanticTag('Quote');
+    }
+
+    semanticCode(): IContainer {
+        return this.applySemanticTag('Code');
+    }
+
+    semanticLink(alternativeText: string): IContainer {
+        return this.applySemanticTag('Link', alternativeText);
+    }
+
+    semanticFigure(alternativeText: string): IContainer {
+        return this.applySemanticTag('Figure', alternativeText);
+    }
+
+    semanticImage(alternativeText: string): IContainer {
+        return this.semanticFigure(alternativeText);
+    }
+
+    semanticFormula(alternativeText: string): IContainer {
+        return this.applySemanticTag('Formula', alternativeText);
+    }
+
     // --- Leaf & Composite Content ---
 
     text(text: string | number | null | undefined): ITextBlockDescriptor;
+    text(text: string | number | null | undefined, style: TextStyle): void;
     text(handler: (descriptor: ITextDescriptor) => void): void;
     text(
         textOrHandler: string | number | null | undefined | ((descriptor: ITextDescriptor) => void),
+        style?: TextStyle,
     ): ITextBlockDescriptor | void {
         if (typeof textOrHandler === 'function') {
             const descriptor = new TextDescriptor();
@@ -716,9 +926,15 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         }
 
         const descriptor = new TextDescriptor();
-        descriptor.span(textOrHandler);
+        const span = descriptor.span(textOrHandler);
+        if (style) {
+            span.style(style);
+        }
         const block = descriptor.finalize();
         this.element(block);
+        if (style) {
+            return;
+        }
         const blockItem = block.items[0] ?? {
             style: TextStyle.Default,
             isDynamicPageNumber: false,
@@ -738,19 +954,33 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
         }
         const wrapper = new AutoAspectRatioMedia(mediaElement, defaultOption);
         this.element(wrapper);
-        return new MediaAspectRatioDescriptor(wrapper);
+        return new MediaAspectRatioDescriptor(
+            wrapper,
+            mediaElement instanceof ImageElement ? mediaElement : undefined,
+        );
     }
 
     image(source: Buffer | string): IImageDescriptor;
-    image(source: (context: DynamicImageContext) => Buffer | string): void;
+    image(source: Buffer | string, scaling: ImageScaling): void;
+    image(source: (context: DynamicImageContext) => Buffer | string): IDynamicImageDescriptor;
     image(
         source: Buffer | string | ((context: DynamicImageContext) => Buffer | string),
-    ): IImageDescriptor | void {
+        scaling?: ImageScaling,
+    ): IImageDescriptor | IDynamicImageDescriptor | void {
         if (typeof source === 'function') {
-            this.element(new DynamicMediaElement('image', source));
+            const dyn = new DynamicMediaElement('image', source);
+            this.element(dyn);
+            return new DynamicImageDescriptor(dyn);
+        }
+        const descriptor = this.wrapMedia(new ImageElement(source));
+        if (scaling !== undefined) {
+            if (scaling === ImageScaling.FitHeight) descriptor.fitHeight();
+            else if (scaling === ImageScaling.FitArea) descriptor.fitArea();
+            else if (scaling === ImageScaling.FitUnproportionally) descriptor.fitUnproportionally();
+            else descriptor.fitWidth();
             return;
         }
-        return this.wrapMedia(new ImageElement(source));
+        return descriptor;
     }
 
     svg(svgContentOrPath: string): ISvgDescriptor;
@@ -798,6 +1028,10 @@ export abstract class FluentContainer extends BaseContainer implements IContaine
             .text(text ?? 'Image')
             .fontSize(12)
             .fontColor(Colors.Grey.Darken2);
+    }
+
+    stack(handler: (column: IColumnDescriptor) => void): void {
+        this.column(handler);
     }
 
     column(handler: (column: IColumnDescriptor) => void): void {
@@ -1069,6 +1303,9 @@ export class ExtendElement extends FluentContainer {
 }
 
 export class ShrinkElement extends FluentContainer {
+    shrinkHorizontalFlag = false;
+    shrinkVerticalFlag = false;
+
     override measure(availableSpace: Size): SpacePlan {
         return super.measure(availableSpace);
     }
@@ -1081,7 +1318,11 @@ export class ShrinkElement extends FluentContainer {
         ) {
             return;
         }
-        super.draw(childPlan.toSize());
+        const target = new Size(
+            this.shrinkHorizontalFlag ? childPlan.width : availableSpace.width,
+            this.shrinkVerticalFlag ? childPlan.height : availableSpace.height,
+        );
+        super.draw(target);
     }
 }
 
@@ -1640,6 +1881,16 @@ export class TableCellElement extends FluentContainer implements ITableCellEleme
     columnSpanCount = 1;
     zIndexValue = 0;
     isFullyRendered = false;
+    isSemanticHeader = false;
+
+    asSemanticHorizontalHeader(): ITableCellContainer {
+        this.isSemanticHeader = true;
+        return this;
+    }
+
+    semanticHorizontalHeader(): ITableCellContainer {
+        return this.asSemanticHorizontalHeader();
+    }
 
     override column(value: number): ITableCellContainer;
     override column(handler: (column: IColumnDescriptor) => void): void;
@@ -1864,13 +2115,14 @@ export class RotateLayoutElement extends FluentContainer {
 
 export class OffsetElement extends FluentContainer implements IContentDirectionAware {
     contentDirection?: ContentDirection = undefined;
-    offsetX = 0;
-    offsetY = 0;
+    offsetXValue = 0;
+    offsetYValue = 0;
 
     override draw(availableSpace: Size): void {
         const dir = this.contentDirection ?? ContentDirection.LeftToRight;
-        const effectiveX = dir === ContentDirection.LeftToRight ? this.offsetX : -this.offsetX;
-        const offset = new Position(effectiveX, this.offsetY);
+        const effectiveX =
+            dir === ContentDirection.LeftToRight ? this.offsetXValue : -this.offsetXValue;
+        const offset = new Position(effectiveX, this.offsetYValue);
         this.canvas.translate(offset);
         super.draw(availableSpace);
         this.canvas.translate(offset.reverse());
@@ -1981,13 +2233,17 @@ export class LazyElement
     contentDirection?: ContentDirection = undefined;
     inheritedTextStyle: TextStyle = TextStyle.Default;
     private materialized = false;
+    private isRendered = false;
 
-    constructor(private readonly handler: (container: IContainer) => void) {
+    constructor(
+        private readonly handler: (container: IContainer) => void,
+        private readonly isCacheable = false,
+    ) {
         super();
     }
 
     private ensureMaterialized(): void {
-        if (this.materialized) {
+        if (this.materialized || this.isRendered) {
             return;
         }
         const built = new Container();
@@ -2002,20 +2258,54 @@ export class LazyElement
     }
 
     override measure(availableSpace: Size): SpacePlan {
+        if (this.isRendered) {
+            return SpacePlan.empty();
+        }
         this.ensureMaterialized();
         return super.measure(availableSpace);
     }
 
     override draw(availableSpace: Size): void {
+        if (this.isRendered) {
+            return;
+        }
         this.ensureMaterialized();
+        const m = super.measure(availableSpace);
         super.draw(availableSpace);
+        if (m.type === SpacePlanType.FullRender || m.type === SpacePlanType.Empty) {
+            this.isRendered = true;
+            if (!this.isCacheable) {
+                this.child = Empty.instance;
+                this.materialized = false;
+            }
+        }
     }
 
     resetState(hardReset = false): void {
         if (hardReset) {
-            this.child = Empty.instance;
-            this.materialized = false;
+            this.isRendered = false;
+            if (this.isCacheable && this.materialized) {
+                resetAllStates(this.child, true);
+            } else {
+                this.child = Empty.instance;
+                this.materialized = false;
+            }
         }
+    }
+
+    getState(): { isRendered: boolean; materialized: boolean; child: Element } {
+        return {
+            isRendered: this.isRendered,
+            materialized: this.materialized,
+            child: this.child,
+        };
+    }
+
+    setState(snapshot: unknown): void {
+        const s = snapshot as { isRendered: boolean; materialized: boolean; child: Element };
+        this.isRendered = s.isRendered;
+        this.materialized = s.materialized;
+        this.child = s.child;
     }
 }
 
@@ -2060,6 +2350,9 @@ export class DynamicHostElement<TState = unknown>
                 handler(container);
                 return container;
             },
+            getContentPosition: (id: string, pageNumber?: number) =>
+                this.pageContext.getContentPosition(id, pageNumber),
+            getContentPositions: (id?: string) => this.pageContext.getContentPositions(id),
         };
     }
 
@@ -2158,6 +2451,98 @@ export class DebugAreaElement extends FluentContainer {
                 textWidth,
                 metrics.lineHeight,
             );
+        }
+    }
+}
+
+export class DebugPointerElement extends FluentContainer {
+    constructor(readonly pointerLabel: string) {
+        super();
+    }
+}
+
+export class ElementPositionLocatorElement extends FluentContainer implements IPageContextAware {
+    pageContext!: IPageContext;
+
+    constructor(readonly locatorId: string) {
+        super();
+    }
+
+    override draw(availableSpace: Size): void {
+        super.draw(availableSpace);
+        const m = this.canvas.getCurrentMatrix();
+        this.pageContext.captureContentPosition({
+            id: this.locatorId,
+            pageNumber: this.pageContext.currentPage,
+            x: m.x,
+            y: m.y,
+            width: availableSpace.width * m.scaleX,
+            height: availableSpace.height * m.scaleY,
+        });
+    }
+}
+
+function extractTextFromElement(root: Element | null | undefined, out: string[]): void {
+    if (!root) {
+        return;
+    }
+    if (root instanceof TextBlock) {
+        const text = root.items
+            .map((item) => ('text' in item && typeof (item as { text?: string }).text === 'string'
+                ? (item as { text: string }).text
+                : ''))
+            .join('')
+            .trim();
+        if (text) {
+            out.push(text);
+        }
+    }
+    for (const child of root.getChildren()) {
+        extractTextFromElement(child, out);
+    }
+}
+
+export class SemanticTagElement extends FluentContainer {
+    constructor(
+        readonly tagType: string,
+        readonly alt?: string,
+        readonly lang?: string,
+    ) {
+        super();
+    }
+
+    override draw(availableSpace: Size): void {
+        if (isEmptyElement(this.child)) {
+            return;
+        }
+        let title: string | undefined;
+        if (!this.alt && /^H[1-6]?$/.test(this.tagType)) {
+            const parts: string[] = [];
+            extractTextFromElement(this.child, parts);
+            if (parts.length > 0) {
+                title = parts.join(' ');
+            }
+        }
+        this.canvas.beginSemanticScope(this.tagType, {
+            alt: this.alt,
+            lang: this.lang,
+            title,
+        });
+        try {
+            super.draw(availableSpace);
+        } finally {
+            this.canvas.endSemanticScope();
+        }
+    }
+}
+
+export class ArtifactTagElement extends FluentContainer {
+    override draw(availableSpace: Size): void {
+        this.canvas.beginArtifactScope();
+        try {
+            super.draw(availableSpace);
+        } finally {
+            this.canvas.endArtifactScope();
         }
     }
 }

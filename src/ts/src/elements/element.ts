@@ -1,10 +1,13 @@
 import type { ColorInput } from '../core/color.js';
 import {
+    type AspectRatioOption,
     type BoxShadowStyle,
     ContentDirection,
+    type ImageCompressionQuality,
+    type ImageScaling,
     TextInjectedElementAlignment,
 } from '../core/metadata.js';
-import type { IPageContext } from '../core/pageContext.js';
+import type { IPageContext, PageElementLocation } from '../core/pageContext.js';
 import { Size } from '../core/size.js';
 import { SpacePlan, SpacePlanType } from '../core/spacePlan.js';
 import { TextStyle } from '../core/textStyle.js';
@@ -40,6 +43,8 @@ export interface DynamicContext {
     contentDirection: ContentDirection;
     textStyle: TextStyle;
     createElement(handler: (container: IContainer) => void): Element;
+    getContentPosition(id: string, pageNumber?: number): PageElementLocation | undefined;
+    getContentPositions(id?: string): readonly PageElementLocation[];
 }
 
 export interface DynamicComponentComposeResult {
@@ -92,21 +97,20 @@ export class Empty extends Element {
         super();
     }
 
-    measure(_availableSpace: Size): SpacePlan {
-        return SpacePlan.empty();
+    measure(availableSpace: Size): SpacePlan {
+        return availableSpace.isNegative()
+            ? SpacePlan.wrap('The available space is negative.')
+            : SpacePlan.fullRender(Size.Zero);
     }
 
     draw(_availableSpace: Size): void {}
 }
 
 export function isEmptyElement(element: Element | null | undefined): boolean {
-    if (!element || element instanceof Empty) {
+    if (!element) {
         return true;
     }
-    if (element instanceof BaseContainer) {
-        return isEmptyElement(element.child);
-    }
-    return false;
+    return element.measure(Size.Zero).type === SpacePlanType.Empty;
 }
 
 export abstract class BaseContainer extends Element {
@@ -138,6 +142,7 @@ export type PageNumberFormatter = (pageNumber: number | null) => string;
 
 export interface ITextSpanDescriptor {
     style(styleOrUpdater: TextStyle | ((style: TextStyle) => TextStyle)): this;
+    fallback(styleOrUpdater?: TextStyle | ((style: TextStyle) => TextStyle)): this;
     fontColor(color: ColorInput): this;
     backgroundColor(color: ColorInput): this;
     fontFamily(...families: string[]): this;
@@ -147,6 +152,7 @@ export interface ITextSpanDescriptor {
     wordSpacing(value: number): this;
     italic(value?: boolean): this;
     breakAnywhere(value?: boolean): this;
+    wrapAnywhere(value?: boolean): this;
     underline(value?: boolean): this;
     strikethrough(value?: boolean): this;
     overline(value?: boolean): this;
@@ -165,10 +171,16 @@ export interface ITextSpanDescriptor {
     extraLight(): this;
     extraBold(): this;
     black(): this;
+    extraBlack(): this;
     normalWeight(): this;
     subscript(): this;
     superscript(): this;
     normalPosition(): this;
+    directionAuto(): this;
+    directionFromLeftToRight(): this;
+    directionFromRightToLeft(): this;
+    enableFontFeature(featureName: string): this;
+    disableFontFeature(featureName: string): this;
     hyperlink(url: string): this;
 }
 
@@ -211,7 +223,13 @@ export interface ITextDescriptor {
     pageNumberWithinSection(sectionName: string): ITextPageNumberDescriptor;
 }
 
-export interface IImageDescriptor {
+export interface IDynamicImageDescriptor {
+    useOriginalImage(value?: boolean): this;
+    withRasterDpi(dpi: number): this;
+    withCompressionQuality(quality: ImageCompressionQuality): this;
+}
+
+export interface IImageDescriptor extends IDynamicImageDescriptor {
     fitWidth(): this;
     fitHeight(): this;
     fitArea(): this;
@@ -356,8 +374,12 @@ export interface IContainer {
     extendHorizontal(): IContainer;
     extendVertical(): IContainer;
     shrink(): IContainer;
+    shrinkVertical(): IContainer;
+    shrinkHorizontal(): IContainer;
+    box(): IContainer;
+    minimalBox(): IContainer;
     unconstrained(): IContainer;
-    aspectRatio(ratio: number): IContainer;
+    aspectRatio(ratio: number, option?: AspectRatioOption): IContainer;
     scale(factor: number): IContainer;
     scaleHorizontal(factor: number): IContainer;
     scaleVertical(factor: number): IContainer;
@@ -373,7 +395,10 @@ export interface IContainer {
     translate(x: number, y: number, unit?: Unit): IContainer;
     translateX(value: number, unit?: Unit): IContainer;
     translateY(value: number, unit?: Unit): IContainer;
+    offsetX(value: number, unit?: Unit): IContainer;
+    offsetY(value: number, unit?: Unit): IContainer;
     zIndex(depth: number): IContainer;
+    container(): IContainer;
 
     // Alignment
     alignLeft(): IContainer;
@@ -397,20 +422,65 @@ export interface IContainer {
     stopPaging(): IContainer;
     repeat(): IContainer;
     pageBreak(): void;
+    externalLink(url: string): IContainer;
     hyperlink(url: string): IContainer;
+    location(name: string): IContainer;
     section(name: string): IContainer;
+    internalLink(name: string): IContainer;
     sectionLink(sectionName: string): IContainer;
     contentFromLeftToRight(): IContainer;
     contentFromRightToLeft(): IContainer;
     lazy(handler: (container: IContainer) => void): void;
+    lazyWithCache(handler: (container: IContainer) => void): void;
     dynamic<TState = unknown>(component: IDynamicComponent<TState>): void;
+    captureContentPosition(id: string): IContainer;
     debugArea(text?: string, color?: ColorInput): IContainer;
+    debugPointer(label: string): IContainer;
+
+    // Semantic PDF/UA Tagging
+    semanticIgnore(): IContainer;
+    semanticArticle(): IContainer;
+    semanticSection(): IContainer;
+    semanticDivision(): IContainer;
+    semanticBlockQuotation(): IContainer;
+    semanticCaption(): IContainer;
+    semanticIndex(): IContainer;
+    semanticLanguage(language: string): IContainer;
+    semanticTableOfContents(): IContainer;
+    semanticTableOfContentsItem(): IContainer;
+    semanticHeading1(): IContainer;
+    semanticHeading2(): IContainer;
+    semanticHeading3(): IContainer;
+    semanticHeading4(): IContainer;
+    semanticHeading5(): IContainer;
+    semanticHeading6(): IContainer;
+    semanticHeader1(): IContainer;
+    semanticHeader2(): IContainer;
+    semanticHeader3(): IContainer;
+    semanticHeader4(): IContainer;
+    semanticHeader5(): IContainer;
+    semanticHeader6(): IContainer;
+    semanticParagraph(): IContainer;
+    semanticList(): IContainer;
+    semanticListItem(): IContainer;
+    semanticListLabel(): IContainer;
+    semanticListItemBody(): IContainer;
+    semanticTable(): IContainer;
+    semanticSpan(alternativeText?: string): IContainer;
+    semanticQuote(): IContainer;
+    semanticCode(): IContainer;
+    semanticLink(alternativeText: string): IContainer;
+    semanticFigure(alternativeText: string): IContainer;
+    semanticImage(alternativeText: string): IContainer;
+    semanticFormula(alternativeText: string): IContainer;
 
     // Leaf & Composite Content
     text(text: string | number | null | undefined): ITextBlockDescriptor;
+    text(text: string | number | null | undefined, style: TextStyle): void;
     text(handler: (descriptor: ITextDescriptor) => void): void;
     image(source: Buffer | string): IImageDescriptor;
-    image(source: (context: DynamicImageContext) => Buffer | string): void;
+    image(source: Buffer | string, scaling: ImageScaling): void;
+    image(source: (context: DynamicImageContext) => Buffer | string): IDynamicImageDescriptor;
     svg(svgContentOrPath: string): ISvgDescriptor;
     svg(source: (context: DynamicImageContext) => string): void;
     svgPath(pathData: string, fillColor?: ColorInput): void;
@@ -418,6 +488,7 @@ export interface IContainer {
     lineVertical(thickness: number, unit?: Unit): ILineDescriptor;
     placeholder(text?: string): void;
 
+    stack(handler: (column: IColumnDescriptor) => void): void;
     column(handler: (column: IColumnDescriptor) => void): void;
     row(handler: (row: IRowDescriptor) => void): void;
     table(handler: (table: ITableDescriptor) => void): void;
@@ -435,6 +506,8 @@ export interface ITableCellContainer extends IContainer {
     row(value: number): ITableCellContainer;
     row(handler: (row: IRowDescriptor) => void): void;
     rowSpan(value: number): ITableCellContainer;
+    asSemanticHorizontalHeader(): ITableCellContainer;
+    semanticHorizontalHeader(): ITableCellContainer;
 }
 
 export enum RowItemType {
@@ -462,6 +535,7 @@ export interface ITableCellElement extends BaseContainer, ITableCellContainer {
     columnSpanCount: number;
     zIndexValue: number;
     isFullyRendered: boolean;
+    isSemanticHeader: boolean;
 }
 
 export interface ElementFactories {

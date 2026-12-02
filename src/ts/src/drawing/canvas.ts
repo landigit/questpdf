@@ -14,13 +14,86 @@ export interface ImageDimensions {
     height: number;
 }
 
+export interface SemanticTagOptions {
+    alt?: string;
+    lang?: string;
+    title?: string;
+}
+
+export interface CanvasMatrix {
+    x: number;
+    y: number;
+    scaleX: number;
+    scaleY: number;
+}
+
+/**
+ * Tracks 2D affine transforms in QuestPDF top-left point space across both rendering passes.
+ */
+export class TransformTracker {
+    private m: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0];
+    private readonly stack: Array<[number, number, number, number, number, number]> = [];
+
+    save(): void {
+        this.stack.push([...this.m]);
+    }
+
+    restore(): void {
+        const prev = this.stack.pop();
+        if (prev) {
+            this.m = prev;
+        }
+    }
+
+    translate(dx: number, dy: number): void {
+        const [a, b, c, d, e, f] = this.m;
+        this.m = [a, b, c, d, e + a * dx + c * dy, f + b * dx + d * dy];
+    }
+
+    scale(sx: number, sy: number): void {
+        const [a, b, c, d, e, f] = this.m;
+        this.m = [a * sx, b * sx, c * sy, d * sy, e, f];
+    }
+
+    rotate(angleDegrees: number): void {
+        const rad = (angleDegrees * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const [a, b, c, d, e, f] = this.m;
+        this.m = [
+            a * cos + c * sin,
+            b * cos + d * sin,
+            a * -sin + c * cos,
+            b * -sin + d * cos,
+            e,
+            f,
+        ];
+    }
+
+    getCurrentMatrix(): CanvasMatrix {
+        const [a, b, c, d, e, f] = this.m;
+        return {
+            x: e,
+            y: f,
+            scaleX: Math.hypot(a, b),
+            scaleY: Math.hypot(c, d),
+        };
+    }
+}
+
 export interface IDrawingCanvas {
+    readonly isSemanticActive?: boolean;
     createDiscardCanvas(): IDrawingCanvas;
     save(): void;
     restore(): void;
     translate(position: Position): void;
     scale(scaleX: number, scaleY: number): void;
     rotate(angleDegrees: number): void;
+    getCurrentMatrix(): CanvasMatrix;
+    beginSemanticScope(tagType: string, options?: SemanticTagOptions): void;
+    endSemanticScope(): void;
+    beginArtifactScope(): void;
+    endArtifactScope(): void;
     clipRoundedRectangle(
         position: Position,
         size: Size,

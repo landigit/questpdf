@@ -9,13 +9,14 @@ import { PageContext } from '../core/pageContext.js';
 import { Size } from '../core/size.js';
 import { SpacePlanType } from '../core/spacePlan.js';
 import { TextStyle } from '../core/textStyle.js';
-import { Container } from '../elements/containers.js';
+import { Container, DebugPointerElement } from '../elements/containers.js';
 import {
     type IComponent,
     applyContentDirection,
     applyInheritedTextStyle,
     injectDependencies,
     resetAllStates,
+    visitChildren,
 } from '../elements/element.js';
 import { PageComponent, PageDescriptor } from '../elements/page.js';
 import type { IDocumentCanvas } from './canvas.js';
@@ -163,8 +164,15 @@ export class DocumentGenerator {
             if (spacePlan.type === SpacePlanType.Wrap) {
                 pageContext.decrementPageNumber();
                 const reason = spacePlan.wrapReason ? ` Reason: ${spacePlan.wrapReason}` : '';
+                const pointers: string[] = [];
+                visitChildren(content, (el) => {
+                    if (el instanceof DebugPointerElement) {
+                        pointers.push(el.pointerLabel);
+                    }
+                });
+                const trace = pointers.length > 0 ? ` Debug pointers: ${pointers.join(' -> ')}.` : '';
                 throw new DocumentLayoutError(
-                    `The provided document content contains conflicting size constraints on page ${pageContext.currentPage + 1}.${reason}`,
+                    `The provided document content contains conflicting size constraints on page ${pageContext.currentPage + 1}.${reason}${trace}`,
                 );
             }
 

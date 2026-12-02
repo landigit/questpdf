@@ -212,7 +212,36 @@ class FontRegistry {
         if (italic) return 'Helvetica-Oblique';
         return 'Helvetica';
     }
+
+    getRegisteredFonts(): string[] {
+        this.initialize();
+        return Array.from(this.faces.keys());
+    }
 }
+
+export const Fonts = {
+    Arial: 'Arial',
+    Calibri: 'Calibri',
+    Cambria: 'Cambria',
+    Candara: 'Candara',
+    ComicSans: 'Comic Sans MS',
+    Consolas: 'Consolas',
+    Corbel: 'Corbel',
+    Courier: 'Courier',
+    CourierNew: 'Courier New',
+    Georgia: 'Georgia',
+    Helvetica: 'Helvetica',
+    Impact: 'Impact',
+    Lato: 'Lato',
+    LucidaConsole: 'Lucida Console',
+    SegoeSD: 'Segoe SD',
+    SegoeUI: 'Segoe UI',
+    Tahoma: 'Tahoma',
+    TimesNewRoman: 'Times New Roman',
+    TimesRoman: 'Times Roman',
+    Trebuchet: 'Trebuchet MS',
+    Verdana: 'Verdana',
+} as const;
 
 function pickClosestFace(faces: RegisteredFontFace[], targetWeight: number, targetItalic: boolean): RegisteredFontFace {
     const exactStyle = faces.filter((f) => f.italic === targetItalic);

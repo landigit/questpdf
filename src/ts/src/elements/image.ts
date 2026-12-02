@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import { Color } from '../core/color.js';
-import { AspectRatioOption, ContentDirection } from '../core/metadata.js';
+import {
+    AspectRatioOption,
+    ContentDirection,
+    ImageCompressionQuality,
+} from '../core/metadata.js';
 import type { IPageContext } from '../core/pageContext.js';
 import { Position, SIZE_EPSILON, Size } from '../core/size.js';
 import { SpacePlan, SpacePlanType } from '../core/spacePlan.js';
@@ -9,6 +13,7 @@ import {
     type DynamicImageContext,
     Element,
     type IContentDirectionAware,
+    type IDynamicImageDescriptor,
     type IImageDescriptor,
     type IPageContextAware,
     type IStateful,
@@ -102,8 +107,20 @@ export interface IntrinsicAspectElement extends Element {
     getIntrinsicAspectRatio(): number;
 }
 
-export class ImageElement extends Element implements IStateful, IntrinsicAspectElement {
+export interface ImageQualityTarget {
+    useOriginalImageFlag: boolean;
+    targetDpi?: number;
+    compressionQuality?: ImageCompressionQuality;
+}
+
+export class ImageElement
+    extends Element
+    implements IStateful, IntrinsicAspectElement, ImageQualityTarget
+{
     source: Buffer | string;
+    useOriginalImageFlag = false;
+    targetDpi?: number;
+    compressionQuality?: ImageCompressionQuality;
     private isRendered = false;
     private cachedRatio?: number;
 
@@ -226,8 +243,14 @@ export class SvgPathElement extends Element implements IStateful {
     }
 }
 
-export class DynamicMediaElement extends Element implements IStateful, IPageContextAware {
+export class DynamicMediaElement
+    extends Element
+    implements IStateful, IPageContextAware, ImageQualityTarget
+{
     pageContext!: IPageContext;
+    useOriginalImageFlag = false;
+    targetDpi?: number;
+    compressionQuality?: ImageCompressionQuality;
     private isRendered = false;
 
     constructor(
@@ -318,8 +341,45 @@ export class AutoAspectRatioMedia extends AspectRatioElement {
     }
 }
 
-export class MediaAspectRatioDescriptor implements IImageDescriptor, ISvgDescriptor {
-    constructor(private readonly wrapper: AutoAspectRatioMedia) {}
+export class DynamicImageDescriptor implements IDynamicImageDescriptor {
+    constructor(protected readonly target?: ImageQualityTarget) {}
+
+    useOriginalImage(value = true): this {
+        if (this.target) {
+            this.target.useOriginalImageFlag = value;
+        }
+        return this;
+    }
+
+    withRasterDpi(dpi: number): this {
+        if (!Number.isFinite(dpi) || dpi <= 0) {
+            throw new RangeError('Raster DPI must be greater than 0.');
+        }
+        if (this.target) {
+            // shortcut: pure-JS PDFKit embeds original raster bytes without Skia resampling; upgrade with sharp/canvas if server-side downsampling is required.
+            this.target.targetDpi = dpi;
+        }
+        return this;
+    }
+
+    withCompressionQuality(quality: ImageCompressionQuality): this {
+        if (this.target) {
+            this.target.compressionQuality = quality;
+        }
+        return this;
+    }
+}
+
+export class MediaAspectRatioDescriptor
+    extends DynamicImageDescriptor
+    implements IImageDescriptor, ISvgDescriptor
+{
+    constructor(
+        private readonly wrapper: AutoAspectRatioMedia,
+        qualityTarget?: ImageQualityTarget,
+    ) {
+        super(qualityTarget);
+    }
 
     fitWidth(): this {
         this.wrapper.setOption(AspectRatioOption.FitWidth);

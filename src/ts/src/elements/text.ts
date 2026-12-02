@@ -745,6 +745,13 @@ export class TextSpanDescriptor implements ITextSpanDescriptor {
         return this;
     }
 
+    fallback(
+        styleOrUpdater: TextStyle | ((style: TextStyle) => TextStyle) = TextStyle.Default,
+    ): this {
+        this.span.style = this.span.style.fallback(styleOrUpdater);
+        return this;
+    }
+
     fontColor(color: ColorInput): this {
         this.span.style = this.span.style.fontColor(color);
         return this;
@@ -788,6 +795,10 @@ export class TextSpanDescriptor implements ITextSpanDescriptor {
     breakAnywhere(value = true): this {
         this.span.style = this.span.style.breakAnywhere(value);
         return this;
+    }
+
+    wrapAnywhere(value = true): this {
+        return this.breakAnywhere(value);
     }
 
     underline(value = true): this {
@@ -880,6 +891,11 @@ export class TextSpanDescriptor implements ITextSpanDescriptor {
         return this;
     }
 
+    extraBlack(): this {
+        this.span.style = this.span.style.extraBlack();
+        return this;
+    }
+
     normalWeight(): this {
         this.span.style = this.span.style.normalWeight();
         return this;
@@ -897,6 +913,31 @@ export class TextSpanDescriptor implements ITextSpanDescriptor {
 
     normalPosition(): this {
         this.span.style = this.span.style.normalPosition();
+        return this;
+    }
+
+    directionAuto(): this {
+        this.span.style = this.span.style.directionAuto();
+        return this;
+    }
+
+    directionFromLeftToRight(): this {
+        this.span.style = this.span.style.directionFromLeftToRight();
+        return this;
+    }
+
+    directionFromRightToLeft(): this {
+        this.span.style = this.span.style.directionFromRightToLeft();
+        return this;
+    }
+
+    enableFontFeature(featureName: string): this {
+        this.span.style = this.span.style.enableFontFeature(featureName);
+        return this;
+    }
+
+    disableFontFeature(featureName: string): this {
+        this.span.style = this.span.style.disableFontFeature(featureName);
         return this;
     }
 

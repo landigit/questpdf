@@ -276,6 +276,8 @@ export class TableElement extends Element implements IStateful, IContentDirectio
         commands.sort((a, b) => a.cell.zIndexValue - b.cell.zIndexValue);
 
         const dir = this.contentDirection ?? ContentDirection.LeftToRight;
+        const tagged = Boolean(this.canvas.isSemanticActive);
+        let activeRowIndex: number | null = null;
 
         for (const cmd of commands) {
             if (
@@ -288,14 +290,35 @@ export class TableElement extends Element implements IStateful, IContentDirectio
                 continue;
             }
 
+            if (tagged && cmd.cell.rowIndex !== activeRowIndex) {
+                if (activeRowIndex !== null) {
+                    this.canvas.endSemanticScope();
+                }
+                this.canvas.beginSemanticScope('TR');
+                activeRowIndex = cmd.cell.rowIndex;
+            }
+
             const offset =
                 dir === ContentDirection.LeftToRight
                     ? cmd.offset
                     : new Position(availableSpace.width - cmd.offset.x - cmd.size.width, cmd.offset.y);
 
             this.canvas.translate(offset);
-            cmd.cell.draw(cmd.size);
+            if (tagged) {
+                this.canvas.beginSemanticScope(cmd.cell.isSemanticHeader ? 'TH' : 'TD');
+                try {
+                    cmd.cell.draw(cmd.size);
+                } finally {
+                    this.canvas.endSemanticScope();
+                }
+            } else {
+                cmd.cell.draw(cmd.size);
+            }
             this.canvas.translate(offset.reverse());
+        }
+
+        if (tagged && activeRowIndex !== null) {
+            this.canvas.endSemanticScope();
         }
 
         this.currentRow = this.calculateCurrentRow(commands);
