@@ -1,3 +1,4 @@
+import bidiFactory from 'bidi-js';
 import type { ColorInput } from '../core/color.js';
 import {
     ContentDirection,
@@ -7,7 +8,12 @@ import {
 import type { IPageContext } from '../core/pageContext.js';
 import { Position, SIZE_EPSILON, Size } from '../core/size.js';
 import { SpacePlan } from '../core/spacePlan.js';
-import { FontPosition, type ResolvedTextStyle, TextStyle } from '../core/textStyle.js';
+import {
+    FontPosition,
+    type ResolvedTextStyle,
+    TextDirection,
+    TextStyle,
+} from '../core/textStyle.js';
 import { Unit, toPoints } from '../core/unit.js';
 import {
     Element,
@@ -112,6 +118,81 @@ interface WrappedLine {
 }
 
 const DEFAULT_LINE_CLAMP_ELLIPSIS = '…';
+const resolveBidiFactory =
+    typeof bidiFactory === 'function'
+        ? (bidiFactory as unknown as () => ReturnType<typeof import('bidi-js').default>)
+        : (bidiFactory as unknown as {
+              default: () => ReturnType<typeof import('bidi-js').default>;
+          }).default;
+const bidi = resolveBidiFactory();
+const RTL_CHAR_REGEX = /[\u0590-\u08FF\uFB1D-\uFDFD\uFE70-\uFEFC]/;
+
+function applyBidiToFragments(
+    fragments: LineFragment[],
+    baseDirection: 'ltr' | 'rtl' | 'auto',
+    measureWidth: (text: string, style: ResolvedTextStyle) => number,
+): { fragments: LineFragment[]; resolvedRtl: boolean } {
+    const rawLine = fragments
+        .map((f) => (f.inlineElement ? '\uFFFC' : f.text))
+        .join('');
+    const hasRtl = RTL_CHAR_REGEX.test(rawLine);
+    const anyFragRtl = fragments.some((f) => f.style.direction === TextDirection.RightToLeft);
+
+    if (!hasRtl && !anyFragRtl && baseDirection !== 'rtl') {
+        return { fragments, resolvedRtl: false };
+    }
+
+    const effectiveDir: 'ltr' | 'rtl' | 'auto' = anyFragRtl ? 'rtl' : baseDirection;
+    const levels = bidi.getEmbeddingLevels(rawLine, effectiveDir);
+    const resolvedRtl = (levels.paragraphs[0]?.level ?? 0) % 2 === 1;
+    const indices = bidi.getReorderedIndices(rawLine, levels);
+    const mirrored = bidi.getMirroredCharactersMap(rawLine, levels.levels);
+
+    const charOwner: number[] = [];
+    const charLocalIndex: number[] = [];
+    fragments.forEach((f, fragIdx) => {
+        if (f.inlineElement) {
+            charOwner.push(fragIdx);
+            charLocalIndex.push(0);
+        } else {
+            for (let k = 0; k < f.text.length; k++) {
+                charOwner.push(fragIdx);
+                charLocalIndex.push(k);
+            }
+        }
+    });
+
+    const reordered: LineFragment[] = [];
+    let i = 0;
+    while (i < indices.length) {
+        const fragIdx = charOwner[indices[i]];
+        const srcFrag = fragments[fragIdx];
+
+        if (srcFrag.inlineElement) {
+            reordered.push(srcFrag);
+            i++;
+            continue;
+        }
+
+        let buf = '';
+        while (i < indices.length && charOwner[indices[i]] === fragIdx) {
+            const chPos = indices[i];
+            const ch = mirrored.get(chPos) ?? srcFrag.text[charLocalIndex[chPos]];
+            buf += ch;
+            i++;
+        }
+
+        if (buf.length > 0) {
+            reordered.push({
+                ...srcFrag,
+                text: buf,
+                width: measureWidth(buf, srcFrag.style),
+            });
+        }
+    }
+
+    return { fragments: reordered, resolvedRtl };
+}
 
 export class TextBlock
     extends Element
@@ -642,16 +723,35 @@ export class TextBlock
             return;
         }
 
+        const baseDir =
+            this.contentDirection === ContentDirection.RightToLeft ? 'rtl' : 'auto';
+        const bidiResult = applyBidiToFragments(
+            line.fragments,
+            baseDir,
+            (text, style) => this.canvas.measureTextWidth(text, style),
+        );
+        const fragments = bidiResult.fragments;
+
+        let effectiveAlign = align;
+        if (
+            (this.alignment === undefined || this.alignment === TextHorizontalAlignment.Start) &&
+            bidiResult.resolvedRtl
+        ) {
+            effectiveAlign = TextHorizontalAlignment.Right;
+        } else if (this.alignment === TextHorizontalAlignment.End && bidiResult.resolvedRtl) {
+            effectiveAlign = TextHorizontalAlignment.Left;
+        }
+
         let startX = line.indent;
-        if (align === TextHorizontalAlignment.Center) {
+        if (effectiveAlign === TextHorizontalAlignment.Center) {
             startX = Math.max(0, (availableWidth - line.width) / 2);
-        } else if (align === TextHorizontalAlignment.Right) {
+        } else if (effectiveAlign === TextHorizontalAlignment.Right) {
             startX = Math.max(0, availableWidth - line.width);
         }
 
         let extraSpacePerGap = 0;
-        if (align === TextHorizontalAlignment.Justify && !line.isParagraphEnd) {
-            const whitespaceCount = line.fragments.filter((f) => f.isWhitespace).length;
+        if (effectiveAlign === TextHorizontalAlignment.Justify && !line.isParagraphEnd) {
+            const whitespaceCount = fragments.filter((f) => f.isWhitespace).length;
             const remaining = availableWidth - line.indent - line.width;
             if (whitespaceCount > 0 && remaining > SIZE_EPSILON) {
                 extraSpacePerGap = remaining / whitespaceCount;
@@ -659,7 +759,7 @@ export class TextBlock
         }
 
         let cursorX = startX;
-        for (const fragment of line.fragments) {
+        for (const fragment of fragments) {
             if (fragment.inlineElement) {
                 const h = fragment.inlineHeight ?? line.lineHeight;
                 let elY = yOffset;

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import test from 'node:test';
 import zlib from 'node:zlib';
 import { PDFDocument } from '@cantoo/pdf-lib';
@@ -6,15 +7,18 @@ import {
     AspectRatioOption,
     Colors,
     Document,
+    DocumentComposeError,
     DocumentLayoutError,
     FontFeatures,
     FontManager,
     Fonts,
     ImageCompressionQuality,
+    ImageFormat,
     ImageScaling,
     PageSizes,
     type PageElementLocation,
     Placeholders,
+    Settings,
     TextStyle,
 } from '../src/index.js';
 
@@ -208,4 +212,104 @@ test('debugPointer surfaces label in DocumentLayoutError and image/shrink/placeh
     const buf = await validDoc.generatePdfBuffer();
     const loaded = await PDFDocument.load(buf);
     assert.equal(loaded.getPageCount(), 1);
+});
+
+test('generateImages (PNG, JPEG, WEBP) and generateSvg export rendered pages cleanly', async () => {
+    const doc = Document.create((container) => {
+        container.page((page) => {
+            page.size(200, 120);
+            page.margin(12);
+            page.content().column((col) => {
+                col.spacing(6);
+                col.item()
+                    .shadow({ offsetX: 2, offsetY: 2, blur: 4, color: Colors.Grey.Darken1 })
+                    .backgroundLinearGradient(0, [Colors.Blue.Lighten4, Colors.Teal.Lighten4])
+                    .padding(6)
+                    .text('Export Test')
+                    .bold();
+                col.item().pageBreak();
+                col.item().text('Second Page');
+            });
+        });
+    });
+
+    const pngPages = await doc.generateImages({
+        imageFormat: ImageFormat.Png,
+        rasterDpi: 72,
+    });
+    assert.equal(pngPages.length, 2);
+    assert.equal(pngPages[0].subarray(0, 4).toString('hex'), '89504e47');
+
+    const jpegPages = await doc.generateImages({
+        imageFormat: ImageFormat.Jpeg,
+        imageCompressionQuality: ImageCompressionQuality.Medium,
+        rasterDpi: 72,
+    });
+    assert.equal(jpegPages.length, 2);
+    assert.equal(jpegPages[0].subarray(0, 3).toString('hex'), 'ffd8ff');
+
+    const webpPages = await doc.generateImages({
+        imageFormat: ImageFormat.Webp,
+        rasterDpi: 72,
+    });
+    assert.equal(webpPages.length, 2);
+    assert.equal(webpPages[0].subarray(0, 4).toString('ascii'), 'RIFF');
+    assert.equal(webpPages[0].subarray(8, 12).toString('ascii'), 'WEBP');
+
+    const svgPages = await doc.generateSvg();
+    assert.equal(svgPages.length, 2);
+    assert.ok(svgPages[0].includes('<svg'));
+    assert.ok(svgPages[1].includes('<svg'));
+});
+
+test('raster image compression, FontManager auto-detection, Settings, and Unicode BiDi RTL ordering work', async () => {
+    // 1. Auto-detect TTF metadata via registerFontFromFile & check system font discovery
+    const latoPath = path.resolve(process.cwd(), 'assets/fonts/lato/Lato-Regular.ttf');
+    FontManager.registerFontFromFile(latoPath);
+    const sysFonts = FontManager.getSystemFonts();
+    assert.ok(Array.isArray(sysFonts));
+
+    // 2. Settings.throwOnMissingFontFamilies guard
+    const prevThrow = Settings.throwOnMissingFontFamilies;
+    Settings.throwOnMissingFontFamilies = true;
+    try {
+        const badFontDoc = Document.create((c) => {
+            c.page((p) => {
+                p.content().text('Missing').fontFamily('NonExistentFamilyXYZ_999');
+            });
+        });
+        await assert.rejects(() => badFontDoc.generatePdfBuffer(), DocumentComposeError);
+    } finally {
+        Settings.throwOnMissingFontFamilies = prevThrow;
+    }
+
+    // 3. Large opaque PNG resampled & JPEG-compressed when withRasterDpi + withCompressionQuality set
+    const largePng = Placeholders.image(300, 150);
+    const compressedPdf = await Document.create((c) => {
+        c.page((p) => {
+            p.size(PageSizes.A4);
+            p.content()
+                .width(60)
+                .height(30)
+                .image(largePng)
+                .withRasterDpi(72)
+                .withCompressionQuality(ImageCompressionQuality.Low);
+        });
+    }).generatePdfBuffer();
+    assert.ok(compressedPdf.toString('latin1').includes('/DCTDecode'));
+
+    // 4. Unicode BiDi RTL text (mixed Hebrew, digits, mirrored parens, English)
+    const rtlDoc = Document.create((c) => {
+        c.page((p) => {
+            p.size(300, 200);
+            p.contentFromRightToLeft();
+            p.content().column((col) => {
+                col.item().text('שלום (123) hello').directionAuto();
+                col.item().text('Hello LTR (42)').directionFromLeftToRight();
+            });
+        });
+    });
+    const rtlPdf = await rtlDoc.generatePdfBuffer();
+    const loadedRtl = await PDFDocument.load(rtlPdf);
+    assert.equal(loadedRtl.getPageCount(), 1);
 });

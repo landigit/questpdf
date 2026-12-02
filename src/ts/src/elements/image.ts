@@ -145,7 +145,11 @@ export class ImageElement
 
     override draw(availableSpace: Size): void {
         if (this.isRendered) return;
-        this.canvas.drawImage(this.source, Position.Zero, availableSpace);
+        this.canvas.drawImage(this.source, Position.Zero, availableSpace, {
+            useOriginalImage: this.useOriginalImageFlag,
+            targetDpi: this.targetDpi,
+            compressionQuality: this.compressionQuality,
+        });
         this.isRendered = true;
     }
 
@@ -276,7 +280,11 @@ export class DynamicMediaElement
                 : this.pageContext.documentLength,
         });
         if (this.kind === 'image') {
-            this.canvas.drawImage(output, Position.Zero, availableSpace);
+            this.canvas.drawImage(output, Position.Zero, availableSpace, {
+                useOriginalImage: this.useOriginalImageFlag,
+                targetDpi: this.targetDpi,
+                compressionQuality: this.compressionQuality,
+            });
         } else {
             this.canvas.drawSvg(String(output), Position.Zero, availableSpace);
         }

@@ -21,6 +21,7 @@ import {
 import { PageComponent, PageDescriptor } from '../elements/page.js';
 import type { IDocumentCanvas } from './canvas.js';
 import { MeasureDocumentCanvas, PdfDocumentCanvas } from './pdfCanvas.js';
+import { SkiaSvgDocumentCanvas } from './skiaCanvas.js';
 
 export interface IDocumentContainer {
     page(handler: (page: PageDescriptor) => void): IDocumentContainer;
@@ -95,6 +96,56 @@ export class DocumentGenerator {
             );
         });
         this.renderContentsToStream(contents, metadata, mergedSettings, outputStream);
+    }
+
+    static renderMergedToSvg(
+        documents: readonly IDocument[],
+        settings: DocumentSettings = {},
+    ): string[] {
+        if (documents.length === 0) {
+            throw new DocumentLayoutError('Document.merge requires at least one document.');
+        }
+        const mergedSettings = { ...DEFAULT_DOCUMENT_SETTINGS, ...settings };
+        const contents = documents.map((doc) => {
+            const docSettings = { ...mergedSettings, ...doc.getSettings() };
+            return this.composeContent(
+                doc,
+                docSettings.contentDirection ?? ContentDirection.LeftToRight,
+            );
+        });
+        return this.renderContentsToSvg(contents);
+    }
+
+    static renderToSvg(document: IDocument): string[] {
+        const settings = { ...DEFAULT_DOCUMENT_SETTINGS, ...document.getSettings() };
+        const content = this.composeContent(
+            document,
+            settings.contentDirection ?? ContentDirection.LeftToRight,
+        );
+        return this.renderContentsToSvg([content]);
+    }
+
+    private static renderContentsToSvg(contents: readonly Container[]): string[] {
+        const pageContext = new PageContext();
+        const measureCanvas = new MeasureDocumentCanvas();
+        measureCanvas.beginDocument();
+        const svgDocCanvas = new SkiaSvgDocumentCanvas(measureCanvas.drawingCanvas);
+        svgDocCanvas.beginDocument();
+
+        try {
+            for (const content of contents) {
+                this.renderPass(pageContext, measureCanvas, content);
+            }
+            pageContext.proceedToNextRenderingPhase();
+            for (const content of contents) {
+                this.renderPass(pageContext, svgDocCanvas, content);
+            }
+        } finally {
+            svgDocCanvas.endDocument();
+            measureCanvas.endDocument();
+        }
+
+        return svgDocCanvas.pages;
     }
 
     private static composeContent(

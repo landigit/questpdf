@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import { Writable } from 'node:stream';
+import { Image as SkiaImage, createCanvas as createSkiaCanvas } from '@napi-rs/canvas';
 import PDFDocument from 'pdfkit';
 import SVGtoPDF from 'svg-to-pdfkit';
 import { Color } from '../core/color.js';
@@ -9,8 +11,10 @@ import {
     DEFAULT_DOCUMENT_SETTINGS,
     type DocumentMetadata,
     type DocumentSettings,
+    ImageCompressionQuality,
     PDFUA_Conformance,
     TextDecorationStyle,
+    compressionQualityToPercent,
 } from '../core/metadata.js';
 import { Position, Size } from '../core/size.js';
 import type { ResolvedTextStyle } from '../core/textStyle.js';
@@ -20,6 +24,7 @@ import {
     type IDocumentCanvas,
     type IDrawingCanvas,
     type ImageDimensions,
+    type ImageDrawOptions,
     type SemanticTagOptions,
     TransformTracker,
 } from './canvas.js';
@@ -331,6 +336,13 @@ export class PdfDrawingCanvas extends PdfMetricsProvider implements IDrawingCanv
     private artifactDepth = 0;
     private isInsideMarking = false;
     private discardCanvas?: MeasureDrawingCanvas;
+
+    constructor(
+        doc: PDFKit.PDFDocument,
+        private readonly settings: DocumentSettings = DEFAULT_DOCUMENT_SETTINGS,
+    ) {
+        super(doc);
+    }
 
     get isSemanticActive(): boolean {
         return this.structStack.length > 0 && this.artifactDepth === 0;
@@ -648,30 +660,33 @@ export class PdfDrawingCanvas extends PdfMetricsProvider implements IDrawingCanv
             return;
         }
 
-        // shortcut: stepped concentric alpha layers instead of Skia Gaussian blur; upgrade to rasterized mask if pixel-exact blur is required.
         this.withMarking(() => {
-            const steps = 6;
-            for (let i = steps; i >= 1; i--) {
-                const frac = i / steps;
-                const expand = blur * frac;
-                const alpha = Math.max(1, Math.round((color.alpha / steps) * (1 - frac * 0.65)));
-                const layerColor = color.withAlpha(alpha);
-                this.doc.save();
-                traceRoundedRectPath(
-                    this.doc,
-                    baseX - expand,
-                    baseY - expand,
-                    baseW + expand * 2,
-                    baseH + expand * 2,
-                    radii[0] + expand,
-                    radii[1] + expand,
-                    radii[2] + expand,
-                    radii[3] + expand,
-                );
-                this.doc.fillColor(layerColor.toRgbTuple(), layerColor.alphaRatio);
-                this.doc.fill();
-                this.doc.restore();
-            }
+            const scale = 2;
+            const margin = Math.ceil(blur * 2.5);
+            const cw = Math.max(1, Math.ceil((baseW + margin * 2) * scale));
+            const ch = Math.max(1, Math.ceil((baseH + margin * 2) * scale));
+            const offscreen = createSkiaCanvas(cw, ch);
+            const ctx = offscreen.getContext('2d');
+            const farOffset = 10_000;
+            ctx.shadowColor = `rgba(${color.red}, ${color.green}, ${color.blue}, ${color.alphaRatio})`;
+            ctx.shadowBlur = blur * scale;
+            ctx.shadowOffsetX = (margin + farOffset) * scale;
+            ctx.shadowOffsetY = (margin + farOffset) * scale;
+            ctx.fillStyle = '#000000';
+            ctx.beginPath();
+            ctx.roundRect(
+                -farOffset * scale,
+                -farOffset * scale,
+                baseW * scale,
+                baseH * scale,
+                radii.map((r) => r * scale),
+            );
+            ctx.fill();
+            const shadowPng = offscreen.toBuffer('image/png');
+            this.doc.image(shadowPng, baseX - margin, baseY - margin, {
+                width: baseW + margin * 2,
+                height: baseH + margin * 2,
+            });
         });
     }
 
@@ -731,12 +746,77 @@ export class PdfDrawingCanvas extends PdfMetricsProvider implements IDrawingCanv
         this.doc.goTo(position.x, position.y, size.width, size.height, sectionName);
     }
 
-    drawImage(source: Buffer | string, position: Position, size: Size): void {
+    drawImage(
+        source: Buffer | string,
+        position: Position,
+        size: Size,
+        options?: ImageDrawOptions,
+    ): void {
         if (size.width <= 0 || size.height <= 0) {
             return;
         }
+        let finalSource: Buffer | string = source;
+        if (!options?.useOriginalImage) {
+            const dpi = options?.targetDpi ?? this.settings.imageRasterDpi;
+            const quality = options?.compressionQuality ?? this.settings.imageCompressionQuality;
+            const customDpiOrQuality =
+                options?.targetDpi !== undefined ||
+                options?.compressionQuality !== undefined ||
+                (this.settings.imageRasterDpi !== undefined &&
+                    this.settings.imageRasterDpi !== DEFAULT_DOCUMENT_SETTINGS.imageRasterDpi) ||
+                (this.settings.imageCompressionQuality !== undefined &&
+                    this.settings.imageCompressionQuality !==
+                        DEFAULT_DOCUMENT_SETTINGS.imageCompressionQuality);
+
+            if (customDpiOrQuality && dpi && dpi > 0) {
+                try {
+                    const bytes = typeof source === 'string' ? fs.readFileSync(source) : source;
+                    const img = new SkiaImage();
+                    img.src = bytes;
+                    const targetW = Math.max(
+                        1,
+                        Math.min(img.width, Math.round((size.width / 72) * dpi)),
+                    );
+                    const targetH = Math.max(
+                        1,
+                        Math.min(img.height, Math.round((size.height / 72) * dpi)),
+                    );
+                    if (
+                        img.width > 0 &&
+                        img.height > 0 &&
+                        (targetW < img.width || targetH < img.height || quality !== undefined)
+                    ) {
+                        const offscreen = createSkiaCanvas(targetW, targetH);
+                        const ctx = offscreen.getContext('2d');
+                        ctx.drawImage(img, 0, 0, targetW, targetH);
+                        const pixels = ctx.getImageData(0, 0, targetW, targetH).data;
+                        let hasAlpha = false;
+                        for (let i = 3; i < pixels.length; i += 4) {
+                            if (pixels[i] < 255) {
+                                hasAlpha = true;
+                                break;
+                            }
+                        }
+                        if (
+                            !hasAlpha &&
+                            quality !== undefined &&
+                            quality !== ImageCompressionQuality.Best
+                        ) {
+                            finalSource = offscreen.toBuffer(
+                                'image/jpeg',
+                                compressionQualityToPercent(quality),
+                            );
+                        } else if (targetW < img.width || targetH < img.height) {
+                            finalSource = offscreen.toBuffer('image/png');
+                        }
+                    }
+                } catch {
+                    finalSource = source;
+                }
+            }
+        }
         this.withMarking(() => {
-            this.doc.image(source, position.x, position.y, {
+            this.doc.image(finalSource, position.x, position.y, {
                 width: size.width,
                 height: size.height,
             });
@@ -933,7 +1013,7 @@ export class PdfDocumentCanvas implements IDocumentCanvas {
         });
         this.doc.pipe(outputStream);
         FontManager.registerAllOnDocument(this.doc);
-        this.drawingCanvas = new PdfDrawingCanvas(this.doc);
+        this.drawingCanvas = new PdfDrawingCanvas(this.doc, mergedSettings);
     }
 
     beginDocument(): void {}

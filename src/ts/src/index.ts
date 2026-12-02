@@ -3,16 +3,26 @@ export { Color, type ColorInput } from './core/color.js';
 export { Colors } from './core/colors.js';
 export { DocumentComposeError, DocumentLayoutError } from './core/errors.js';
 export { FontFeatures } from './core/fontFeatures.js';
-export { FontManager, Fonts, FontWeight, type FontRegistrationOptions } from './core/fontManager.js';
+export {
+    FontManager,
+    Fonts,
+    FontWeight,
+    type FontRegistrationOptions,
+    type SystemFontInfo,
+} from './core/fontManager.js';
+export { Settings } from './core/settings.js';
 export {
     AspectRatioOption,
     type BoxShadowStyle,
     ContentDirection,
     DEFAULT_DOCUMENT_SETTINGS,
+    DEFAULT_IMAGE_GENERATION_SETTINGS,
     type DocumentMetadata,
     type DocumentSettings,
     HorizontalAlignment,
     ImageCompressionQuality,
+    ImageFormat,
+    type ImageGenerationSettings,
     ImageScaling,
     InlinedAlignment,
     PDFA_Conformance,
@@ -119,4 +129,5 @@ export {
     type DocumentOperationEncryptionOptions,
 } from './fluent/documentOperation.js';
 export { DocumentGenerator, type IDocument, type IDocumentContainer } from './drawing/generator.js';
+export { SkiaSvgDocumentCanvas, SkiaSvgDrawingCanvas, renderPdfToImages } from './drawing/skiaCanvas.js';
 export { Placeholders } from './helpers/placeholders.js';

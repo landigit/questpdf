@@ -65,6 +65,43 @@ export enum ImageCompressionQuality {
     Best = 'Best',
 }
 
+export enum ImageFormat {
+    Png = 'Png',
+    Jpeg = 'Jpeg',
+    Webp = 'Webp',
+}
+
+export interface ImageGenerationSettings {
+    imageFormat?: ImageFormat;
+    imageCompressionQuality?: ImageCompressionQuality;
+    rasterDpi?: number;
+    useTransparentBackground?: boolean;
+}
+
+export const DEFAULT_IMAGE_GENERATION_SETTINGS: Required<ImageGenerationSettings> = {
+    imageFormat: ImageFormat.Png,
+    imageCompressionQuality: ImageCompressionQuality.High,
+    rasterDpi: 288,
+    useTransparentBackground: false,
+};
+
+export function compressionQualityToPercent(quality: ImageCompressionQuality): number {
+    switch (quality) {
+        case ImageCompressionQuality.VeryLow:
+            return 10;
+        case ImageCompressionQuality.Low:
+            return 25;
+        case ImageCompressionQuality.Medium:
+            return 50;
+        case ImageCompressionQuality.High:
+            return 75;
+        case ImageCompressionQuality.VeryHigh:
+            return 90;
+        case ImageCompressionQuality.Best:
+            return 100;
+    }
+}
+
 export enum AspectRatioOption {
     FitWidth = 'FitWidth',
     FitHeight = 'FitHeight',

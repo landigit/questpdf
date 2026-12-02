@@ -1,7 +1,13 @@
 import type { Color } from '../core/color.js';
-import type { BoxShadowStyle } from '../core/metadata.js';
+import type { BoxShadowStyle, ImageCompressionQuality } from '../core/metadata.js';
 import type { Position, Size } from '../core/size.js';
 import type { ResolvedTextStyle } from '../core/textStyle.js';
+
+export interface ImageDrawOptions {
+    useOriginalImage?: boolean;
+    targetDpi?: number;
+    compressionQuality?: ImageCompressionQuality;
+}
 
 export interface FontMetrics {
     ascender: number;
@@ -149,7 +155,12 @@ export interface IDrawingCanvas {
     drawHyperlink(position: Position, size: Size, url: string): void;
     registerSectionDestination(name: string): void;
     drawSectionLink(position: Position, size: Size, sectionName: string): void;
-    drawImage(source: Buffer | string, position: Position, size: Size): void;
+    drawImage(
+        source: Buffer | string,
+        position: Position,
+        size: Size,
+        options?: ImageDrawOptions,
+    ): void;
     measureImage(source: Buffer | string): ImageDimensions;
     drawSvg(svgContent: string, position: Position, size: Size): void;
     measureSvg(svgContent: string): ImageDimensions;

@@ -8,6 +8,8 @@ import { DocumentLayoutError } from '../core/errors.js';
 import {
     type DocumentMetadata,
     type DocumentSettings,
+    ImageFormat,
+    type ImageGenerationSettings,
     PDFA_Conformance,
 } from '../core/metadata.js';
 import {
@@ -15,6 +17,7 @@ import {
     type IDocument,
     type IDocumentContainer,
 } from '../drawing/generator.js';
+import { renderPdfToImages } from '../drawing/skiaCanvas.js';
 import { DocumentOperation } from './documentOperation.js';
 
 function streamToBuffer(render: (stream: NodeJS.WritableStream) => void): Promise<Buffer> {
@@ -51,6 +54,22 @@ function writeBufferToFile(filePath: string, buffer: Buffer): void {
         fs.mkdirSync(dir, { recursive: true });
     }
     fs.writeFileSync(filePath, buffer);
+}
+
+async function generateImagesFromBuffer(
+    pdfPromise: Promise<Buffer>,
+    settingsOrPathSource?: ImageGenerationSettings | ((pageIndex: number) => string),
+    settings?: ImageGenerationSettings,
+): Promise<Buffer[] | void> {
+    const pdfBuffer = await pdfPromise;
+    if (typeof settingsOrPathSource === 'function') {
+        const images = await renderPdfToImages(pdfBuffer, settings);
+        for (let i = 0; i < images.length; i++) {
+            writeBufferToFile(settingsOrPathSource(i), images[i]);
+        }
+        return;
+    }
+    return renderPdfToImages(pdfBuffer, settingsOrPathSource);
 }
 
 function previewPdfBuffer(buffer: Buffer): string {
@@ -162,6 +181,25 @@ export class MergedDocument {
 
     async generatePdfAndShow(): Promise<void> {
         previewPdfBuffer(await this.generatePdfBuffer());
+    }
+
+    generateImages(settings?: ImageGenerationSettings): Promise<Buffer[]>;
+    generateImages(
+        imagePathSource: (pageIndex: number) => string,
+        settings?: ImageGenerationSettings,
+    ): Promise<void>;
+    async generateImages(
+        settingsOrPathSource?: ImageGenerationSettings | ((pageIndex: number) => string),
+        settings?: ImageGenerationSettings,
+    ): Promise<Buffer[] | void> {
+        return generateImagesFromBuffer(this.generatePdfBuffer(), settingsOrPathSource, settings);
+    }
+
+    async generateSvg(): Promise<string[]> {
+        if (this.numberingMode === 'original') {
+            return this.documents.flatMap((doc) => DocumentGenerator.renderToSvg(Document.from(doc)));
+        }
+        return DocumentGenerator.renderMergedToSvg(this.documents, this.settings);
     }
 }
 
@@ -286,5 +324,21 @@ export class Document implements IDocument {
 
     async generatePdfAndShow(): Promise<void> {
         previewPdfBuffer(await this.generatePdfBuffer());
+    }
+
+    generateImages(settings?: ImageGenerationSettings): Promise<Buffer[]>;
+    generateImages(
+        imagePathSource: (pageIndex: number) => string,
+        settings?: ImageGenerationSettings,
+    ): Promise<void>;
+    async generateImages(
+        settingsOrPathSource?: ImageGenerationSettings | ((pageIndex: number) => string),
+        settings?: ImageGenerationSettings,
+    ): Promise<Buffer[] | void> {
+        return generateImagesFromBuffer(this.generatePdfBuffer(), settingsOrPathSource, settings);
+    }
+
+    async generateSvg(): Promise<string[]> {
+        return DocumentGenerator.renderToSvg(this);
     }
 }
